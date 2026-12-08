@@ -284,8 +284,10 @@ class Handler(BaseHTTPRequestHandler):
             webp = core.to_tuneshine_webp(raw, name)
         except Exception as exc:
             return self._error(422, f"couldn't read that image ({type(exc).__name__})")
-        token = self.app.stage(safe_stem(name), webp, raw=raw, crop=None)
-        self._json({"token": token, "name": safe_stem(name), "video": False, **describe_webp(webp)})
+        info = describe_webp(webp)
+        token = self.app.stage(safe_stem(name), webp, raw=raw, crop=None, still=False)
+        self._json({"token": token, "name": safe_stem(name), "video": False,
+                    "animated": info["frames"] > 1, "still": False, **info})
 
     def _upload_video(self, name: str) -> None:
         length = int(self.headers.get("Content-Length") or 0)
@@ -348,12 +350,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "that upload expired, add it again")
         crop = core.normal_crop(body.get("crop")) if "crop" in body else staged.get("crop")
         if not staged.get("video"):
+            still = bool(body.get("still", staged.get("still")))
             try:
-                webp = core.to_tuneshine_webp(staged["raw"], staged["name"], crop=crop)
+                webp = core.to_tuneshine_webp(staged["raw"], staged["name"], crop=crop, still=still)
             except Exception as exc:
                 return self._error(422, f"couldn't crop that image ({type(exc).__name__})")
-            staged.update(data=webp, crop=crop)
-            return self._json({"crop": crop, **describe_webp(webp)})
+            staged.update(data=webp, crop=crop, still=still)
+            return self._json({"crop": crop, "still": still, **describe_webp(webp)})
         duration = staged.get("duration") or 0
         still = bool(body.get("still", staged.get("still")))
         seconds = body.get("seconds", staged.get("seconds"))

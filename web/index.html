@@ -236,7 +236,7 @@
       <button type="button" id="mode-still" aria-pressed="false">Still</button>
     </div>
     <p class="hint" id="live-hint" hidden>This looks like a Live Photo, so it starts as a still. Pick the frame below.</p>
-    <div class="field">
+    <div class="field" id="trim-start-field">
       <label for="trim-start"><span id="trim-start-label">Start at</span> <span id="trim-start-val" class="meta">0 s</span></label>
       <input type="range" id="trim-start" min="0" max="0" step="0.5" value="0">
     </div>
@@ -530,8 +530,9 @@ $("#file").addEventListener("change", async (e) => {
     $("#upload-name").value = j.name;
     $("#upload-meta").textContent = describeUpload(j);
     $("#crop-zoom").value = "1"; $("#crop-zoom-val").textContent = "1×";
-    $("#trim").hidden = !j.video;
+    $("#trim").hidden = !(j.video || j.animated);
     $("#live-hint").hidden = true;
+    if (!j.video) setMode(false);
     if (j.video) {
       const dur = j.duration || j.clip;
       const len = $("#trim-len");
@@ -550,6 +551,8 @@ function setMode(still, at) {
   $("#live-hint").hidden = !(still && staged.live_photo);
   $("#mode-anim").setAttribute("aria-pressed", String(!still));
   $("#mode-still").setAttribute("aria-pressed", String(still));
+  $("#trim-start-field").hidden = !staged.video;     // images: just the switch
+  if (!staged.video) { $("#trim-len-field").hidden = true; return; }
   $("#trim-len-field").hidden = still;
   $("#trim-start-label").textContent = still ? "Frame at" : "Start at";
   const dur = staged.duration || staged.clip, st = $("#trim-start");
@@ -559,9 +562,11 @@ function setMode(still, at) {
   st.value = String(Math.min(Number(st.max), at ?? Number(st.value)));
   $("#trim-start-val").textContent = `${Number(st.value)} s`;
 }
-$("#mode-anim").addEventListener("click", () => { if (staged && staged.still) { setMode(false, 0); loadSource(); rerender(); } });
+$("#mode-anim").addEventListener("click", () => { if (staged && staged.still) { setMode(false, 0); loadSource(); rerender(0); } });
 $("#mode-still").addEventListener("click", () => {
-  if (staged && !staged.still) { setMode(true, Math.round((staged.duration || staged.clip) * 5) / 10); loadSource(); rerender(); }
+  if (!staged || staged.still) return;
+  setMode(true, staged.video ? Math.round((staged.duration || staged.clip) * 5) / 10 : 0);
+  loadSource(); rerender(0);
 });
 
 // ---- crop picker: a square over the whole upload ----
@@ -635,7 +640,7 @@ let renderTimer = null, renderSeq = 0;
 function rerender(delay = 150) { clearTimeout(renderTimer); renderTimer = setTimeout(render, delay); }
 async function render() {
   if (!staged) return;
-  const body = { crop: { ...staged.crop } };
+  const body = { crop: { ...staged.crop }, still: !!staged.still };
   if (staged.video) {
     if (!staged.still) setMode(false);          // keeps the start slider inside the clip
     Object.assign(body, { start: Number($("#trim-start").value), seconds: Number($("#trim-len").value), still: staged.still });

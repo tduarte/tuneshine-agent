@@ -229,6 +229,29 @@ class CropTests(unittest.TestCase):
         self.assertGreater(right.convert("RGB").getpixel((32, 32))[2], 200)
 
 
+class PhonePhotoTests(unittest.TestCase):
+    def test_iphone_jpeg_gain_map_is_not_animation(self):
+        # iPhone JPEGs are MPO files: the photo, then a grey HDR gain map.
+        from PIL import Image
+        photo = Image.new("RGB", (300, 200), (200, 60, 40))
+        gain = Image.new("RGB", (150, 100), (113, 113, 113))
+        buf = io.BytesIO()
+        photo.save(buf, "MPO", save_all=True, append_images=[gain])
+        out = Image.open(io.BytesIO(agent.to_tuneshine_webp(buf.getvalue(), "IMG_0888.jpg")))
+        self.assertEqual(getattr(out, "n_frames", 1), 1)
+        self.assertGreater(out.convert("RGB").getpixel((32, 32))[0], 150)
+
+    def test_gif_can_be_a_still(self):
+        from PIL import Image
+        frames = [Image.new("RGB", (64, 64), c) for c in ((255, 0, 0), (0, 0, 255))]
+        buf = io.BytesIO()
+        frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=100, loop=0)
+        anim = Image.open(io.BytesIO(agent.to_tuneshine_webp(buf.getvalue())))
+        still = Image.open(io.BytesIO(agent.to_tuneshine_webp(buf.getvalue(), still=True)))
+        self.assertEqual(anim.n_frames, 2)
+        self.assertEqual(getattr(still, "n_frames", 1), 1)
+
+
 class PlantTests(unittest.TestCase):
     def setUp(self):
         self.reply = {}

@@ -277,7 +277,17 @@ def open_upright(data: bytes):
     return ImageOps.exif_transpose(im.convert("RGBA") if im.mode == "P" else im)
 
 
-def to_tuneshine_webp(path: Path | bytes, name: str = "image", crop: dict | None = None) -> bytes:
+# Formats whose extra frames are an animation. Others can hold extra pictures
+# too (iPhone JPEGs carry an HDR gain map as a second image), which are not.
+ANIMATED_FORMATS = {"GIF", "WEBP", "PNG"}
+
+
+def is_animation(im) -> bool:
+    return im.format in ANIMATED_FORMATS and getattr(im, "n_frames", 1) > 1
+
+
+def to_tuneshine_webp(path: Path | bytes, name: str = "image", crop: dict | None = None,
+                      still: bool = False) -> bytes:
     """Convert any image, animation or video to a 64x64 WebP the Tuneshine accepts.
 
     Centre-crops to a square, scales to 64x64 (nearest-neighbour for small
@@ -296,7 +306,7 @@ def to_tuneshine_webp(path: Path | bytes, name: str = "image", crop: dict | None
         data, label = path.read_bytes(), path.name
     with Image.open(io.BytesIO(data)) as im:
         if (im.format == "WEBP" and im.size == (PANEL, PANEL) and len(data) <= MAX_UPLOAD
-                and crop is None):
+                and crop is None and not still):
             return data  # already panel-ready
         # Phone photos are often stored sideways with an EXIF "orientation" tag.
         orientation = im.getexif().get(0x0112, 1)
@@ -305,7 +315,8 @@ def to_tuneshine_webp(path: Path | bytes, name: str = "image", crop: dict | None
                    6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
                    8: Image.Transpose.ROTATE_90}.get(orientation)
         frames, durations = [], []
-        for frame in ImageSequence.Iterator(im):
+        sources = ImageSequence.Iterator(im) if is_animation(im) and not still else [im]
+        for frame in sources:
             durations.append(max(20, int(frame.info.get("duration", 100) or 100)))
             rgba = frame.convert("RGBA")
             if upright is not None:
