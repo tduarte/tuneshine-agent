@@ -1,14 +1,22 @@
 # tuneshine-agent
 
-Shows a slow red-to-purple animation on a [Tuneshine](https://www.tuneshine.rocks/) while your work calendar has a meeting. It's a quiet "busy" signal that still looks fine on a webcam. The rest of the time, it rotates through pixel-art idle animations and your own images.
+A home-server companion for the [Tuneshine](https://www.tuneshine.rocks/), the 64×64 LED display that shows album art. It runs on your NAS and decides what the Tuneshine shows whenever music isn't playing:
+
+- **Idle art.** It rotates built-in pixel-art scenes and your own photos, GIFs and video clips, converted to look good on the LEDs.
+- **Busy light.** A slow red-to-purple glow while your work calendar has a meeting. It's quiet, and it still looks fine on a webcam.
+- **Plant reminder.** A wilting Monstera when a Home Assistant plant needs water, and a happy one once it's watered.
+- **Web app.** Run it from your phone: see what's on the display, pick or pin an image, upload and crop new ones, sort them into folders, skip a meeting, and change brightness and timing.
+- **Good manners.** Music always wins, the agent only touches its own images, and it goes dark while the Tuneshine's sleep schedule is on.
 
 What the Tuneshine shows, from highest priority to lowest:
 
-1. **Music artwork** (Apple Music etc.)
-2. **The busy animation**, while the work calendar has a meeting
-3. **A plant reminder**, while a Home Assistant plant needs water (see below)
-4. **Idle art**, rotating: the built-in animations in `assets/idle/` plus anything in `IMAGES_DIR`
-5. **The Tuneshine's own idle screen**
+1. **Nothing**, while the Tuneshine's sleep schedule is on
+2. **Music artwork** (Apple Music etc.)
+3. **The busy light**, while the work calendar has a meeting
+4. **A scene you're trying** from the web app, for one minute
+5. **The plant reminder**, while a Home Assistant plant needs water
+6. **Idle art**, rotating: the built-in scenes in `assets/idle/` plus anything in `IMAGES_DIR`
+7. **The Tuneshine's own idle screen**
 
 ## Web app
 
@@ -48,6 +56,18 @@ Music still always wins, and the busy light still covers idle art during meeting
 - **Turn the Tuneshine clock off** in the Tuneshine app: the clock is drawn over idle images. If the clock is on, the agent logs a warning.
 - Idle art shows at the Tuneshine's idle brightness.
 
+## Busy light
+
+- Every 2 minutes it downloads the work calendar's ICS feed. It works out the busy blocks, merges back-to-back meetings, and ignores "free" holds, cancelled meetings, all-day events and blocks over 8 hours.
+- Every 5 seconds it reads the Tuneshine's local `/state`:
+  - **Meeting now, no music:** it uploads `assets/busy-drift.webp` as a normal image, which covers the clock. The image expires on its own at the meeting's end.
+  - **Music starts:** it removes its image right away, so the artwork shows. The image comes back when the music stops.
+  - **Meeting over:** the image has already expired, or the agent removes it.
+- **Skip this meeting** in the web app turns it off until the next meeting starts.
+- `tools/make_busy_animations.py` regenerates the animation.
+
+Idle images (`idle: true`) would be simpler, but the Tuneshine draws its clock on top of them. That's why the busy light is a normal image and the agent handles music priority itself.
+
 ## Plant reminder
 
 - Set `PLANT_ENTITY` (e.g. `plant.dumbo`) plus the Home Assistant URL and a long-lived access token, and the agent checks the plant every minute.
@@ -58,17 +78,11 @@ Music still always wins, and the busy light still covers idle art during meeting
 - `tools/make_plant_animations.py` regenerates them.
 - Use Home Assistant's **LAN address** (e.g. `http://192.168.1.10:8123`). An external domain often doesn't work from inside the network and the check times out. On startup the log says `plant: watching plant.dumbo (state ok)`; if it can't connect, the warning says why.
 
-## How it works
+## Sharing the Tuneshine
 
-- Every 2 minutes it downloads the work calendar's ICS feed. It works out the busy blocks, merges back-to-back meetings, and ignores "free" holds, cancelled meetings, all-day events and blocks over 8 hours.
-- Every 5 seconds it reads the Tuneshine's local `/state`:
-  - **Meeting now, no music:** it uploads `assets/busy-drift.webp` as a normal image, which covers the clock. The image expires on its own at the meeting's end.
-  - **Music starts:** it removes its image right away, so the artwork shows. The image comes back when the music stops.
-  - **Meeting over:** the image has already expired, or the agent removes it.
-- It only ever touches its own image (`itemId: tuneshine-agent:busy`). If another app has put an image on the Tuneshine, the agent leaves it alone.
+- The agent only ever touches its own images (item IDs start with `tuneshine-agent:`). If another app has put an image on the Tuneshine, the agent leaves it alone until it's gone.
+- While the Tuneshine's sleep schedule is on, the agent takes its image off and posts nothing, so the screen stays dark.
 - On shutdown it takes its image down.
-
-Idle images (`idle: true`) would be simpler, but the Tuneshine draws its clock on top of them. That's why the agent uses normal images and handles music priority itself.
 
 ## Configuration
 
@@ -108,13 +122,24 @@ The logs only show counts and times. They never include the calendar URL, meetin
 ## Development
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+tools/dev-setup.sh                      # .venv, .dev/images and .dev/state; safe to run any time
 TZ=America/Los_Angeles .venv/bin/python -m unittest -v test_agent.py
-TUNESHINE_URL=http://192.168.4.24 FAKE_MEETING=10:40 .venv/bin/python agent.py
 ```
 
-`tools/make_busy_animations.py` regenerates the animations. It needs `pillow` and `numpy`.
+Video uploads and the video tests need ffmpeg (`brew install ffmpeg`).
+
+To run everything locally without the real device, start the stand-in Tuneshine and point the agent at it:
+
+```sh
+.venv/bin/python tools/fake_tuneshine.py      # http://127.0.0.1:8766
+TUNESHINE_URL=http://127.0.0.1:8766 IMAGES_DIR=.dev/images STATE_DIR=.dev/state WEB_PORT=8765 \
+  FAKE_MEETING=10:40 .venv/bin/python agent.py
+```
+
+Open `http://127.0.0.1:8766/toggle-music` or `/toggle-sleep` to pretend music is playing or the Tuneshine is asleep.
+
+The scenes are drawn by scripts in `tools/` (they need `pillow` and `numpy`): `make_idle_animations.py` and `make_cat_animation.py` for idle art, `make_busy_animations.py`, `make_plant_animations.py`, and `make_icon.py` for the web app's home-screen icons.
 
 ## Tuneshine API notes
 
-The device serves its own OpenAPI spec at `/openapi.json`, and announces itself over mDNS as `_tuneshine._tcp`. The endpoints used here are `GET /state`, `POST /image` (multipart: `image` + `metadata` JSON) and `DELETE /image`.
+The device serves its own OpenAPI spec at `/openapi.json`, and announces itself over mDNS as `_tuneshine._tcp`. The endpoints used here are `GET /state`, `POST /image` (multipart: `image` + `metadata` JSON), `DELETE /image`, `POST /brightness`, and `GET /artwork` (so the web app's mirror can show another app's image).
