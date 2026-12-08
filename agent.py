@@ -522,6 +522,15 @@ class IdleLibrary:
         return None
 
 
+def sleep_label(minutes) -> str:
+    """The Tuneshine gives its sleep end as minutes after midnight: 480 -> "8:00 AM"."""
+    try:
+        h, m = divmod(int(minutes) % 1440, 60)
+    except (TypeError, ValueError):
+        return "later"
+    return f"{(h % 12) or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
+
+
 def title_of(item_id: str) -> str:
     return Path(item_id).stem.replace("-", " ").replace("_", " ")
 
@@ -896,6 +905,19 @@ class Agent:
         music_playing = remote.get("idle") is False
         busy_showing = item == BUSY_ID
         foreign_local = bool(local) and not item.startswith(PREFIX)
+
+        # 0) The Tuneshine's own sleep schedule (set in the Tuneshine app). Any
+        #    image we post lights the screen, so take ours off and wait.
+        sleep_until = (st.get("schedule") or {}).get("sleepUntil")
+        if sleep_until is not None:
+            wake = sleep_label(sleep_until)
+            if item.startswith(PREFIX):
+                self.device.clear()
+                self._posted(None)
+                log.info("Tuneshine asleep until %s: took our image off", wake)
+            self.showing = {"kind": "asleep", "title": f"Asleep until {wake}", "until": wake}
+            self.status(f"Tuneshine asleep until {wake}")
+            return
 
         if foreign_local:
             self.showing = {"kind": "other", "title": local.get("trackName") or "Another app"}

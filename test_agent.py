@@ -355,10 +355,11 @@ class FakeDevice:
     def __init__(self):
         self.local = None
         self.posts = []
+        self.schedule = {"clockSynced": True}
 
     def state(self):
         return {"remoteMetadata": {"idle": True}, "localMetadata": self.local,
-                "schedule": {"clockSynced": True}, "clock": {"enabled": False}}
+                "schedule": self.schedule, "clock": {"enabled": False}}
 
     def post(self, image, meta):
         self.posts.append(meta)
@@ -442,6 +443,30 @@ class AgentTests(unittest.TestCase):
         a.update_settings({"busy_enabled": False})
         busy = next(s for s in a.library_listing()["specials"] if s["id"] == "busy")
         self.assertFalse(busy["enabled"])
+
+
+class SleepTests(AgentTests):
+    def test_agent_stands_down_while_the_tuneshine_sleeps(self):
+        a, dev = self.agent, self.dev
+        a.tick()
+        self.assertTrue(dev.local["itemId"].startswith(agent.IDLE_PREFIX))
+        dev.schedule = {"clockSynced": True, "sleepUntil": 480}
+        a.tick()
+        self.assertIsNone(dev.local)                        # our image is off: screen can sleep
+        self.assertEqual(a.showing, {"kind": "asleep", "title": "Asleep until 8:00 AM",
+                                     "until": "8:00 AM"})
+        posted = len(dev.posts)
+        a.skip(); a.play("mine/red.png"); a.tick(); a.tick()
+        self.assertEqual(len(dev.posts), posted)            # nothing posted while asleep
+        dev.schedule = {"clockSynced": True, "sleepUntil": None}
+        a.tick()
+        self.assertEqual(dev.local["itemId"], agent.IDLE_PREFIX + "mine/red.png")
+
+    def test_sleep_label(self):
+        self.assertEqual(agent.sleep_label(480), "8:00 AM")
+        self.assertEqual(agent.sleep_label(1300), "9:40 PM")
+        self.assertEqual(agent.sleep_label(0), "12:00 AM")
+        self.assertEqual(agent.sleep_label(None), "later")
 
 
 class FolderTests(AgentTests):

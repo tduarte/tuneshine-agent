@@ -387,6 +387,9 @@ function renderNow() {
     actions.push(button("Stop", () => act("/api/try/stop", {}, "Stopped")));
   } else if (sh.kind === "plant") {
     kind = "Dumbo"; detail = sh.title === "Dumbo needs water" ? "Water me, please 💧" : "Thank you! 💚";
+  } else if (sh.kind === "asleep") {
+    kind = "Sleeping"; title = "The screen is off";
+    detail = `Until ${sh.until}, set in the Tuneshine app. Picks and the busy light wait until then.`;
   } else if (sh.kind === "other") {
     kind = "Another app"; detail = "Leaving it alone";
   } else if (sh.kind === "none") {
