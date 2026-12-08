@@ -8,15 +8,20 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    ports:
+      - "8765:8765"                                # web app: http://<nas>:8765
     environment:
       TUNESHINE_URL: "http://192.168.4.24"        # reserve this IP in your router
       CALENDAR_URL_FILE: "/secrets/WORK_CALENDAR_ICS_URL"
       TZ: "America/Los_Angeles"
       IMAGES_DIR: "/images"
-      ROTATE_MINUTES: "10"
+      ROTATE_MINUTES: "10"                        # default; the web app can change it
+      WEB_PORT: "8765"
+      STATE_DIR: "/data"
       HASS_URL_FILE: "/secrets/HASS_URL"          # Home Assistant's LAN address, e.g. 192.168.7.213:8123
       HASS_TOKEN_FILE: "/secrets/HASS_TOKEN"
       PLANT_ENTITY: "plant.dumbo"
     volumes:
       - /mnt/SSDs/Applications/secrets:/secrets:ro  # tinysecret's folder
-      - /mnt/SSDs/Applications/tuneshine-agent/images:/images:ro  # your idle images
+      - /mnt/SSDs/Applications/tuneshine-agent/images:/images     # your idle images (uploads land here)
+      - /mnt/SSDs/Applications/tuneshine-agent/data:/data         # web app settings

@@ -31,6 +31,7 @@ import os
 import random
 import signal
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -86,6 +87,9 @@ class Config:
     plant_poll_seconds: float = 60
     plant_happy_seconds: float = 180
     plant_dir: Path = Path(__file__).resolve().parent / "assets" / "plant"
+    builtin_idle_dir: Path | None = Path(__file__).resolve().parent / "assets" / "idle"
+    web_port: int = 0
+    state_dir: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -120,6 +124,8 @@ class Config:
             plant_entity=_env("PLANT_ENTITY"),
             plant_poll_seconds=float(_env("PLANT_POLL_SECONDS", "60")),
             plant_happy_seconds=float(_env("PLANT_HAPPY_SECONDS", "180")),
+            web_port=int(_env("WEB_PORT", "0") or 0),
+            state_dir=Path(_env("STATE_DIR")) if _env("STATE_DIR") else None,
         )
 
 
@@ -180,8 +186,8 @@ class Tuneshine:
             meta["expiresIn"] = max(1, int(remaining.total_seconds()))
         self.post(image, meta)
 
-    def show_idle(self, image: bytes, name: str) -> None:
-        self.post(image, {"itemId": IDLE_PREFIX + name, "trackName": name,
+    def show_idle(self, image: bytes, name: str, key: str | None = None) -> None:
+        self.post(image, {"itemId": key or IDLE_PREFIX + name, "trackName": name,
                           "idle": True, "overridable": True})
 
     def clear(self) -> None:
@@ -192,7 +198,7 @@ class Tuneshine:
 # Idle images
 
 
-def to_tuneshine_webp(path: Path) -> bytes:
+def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
     """Convert any image or animation to a 64x64 WebP the Tuneshine accepts.
 
     Centre-crops to a square, scales to 64x64 (nearest-neighbour for small
@@ -201,7 +207,10 @@ def to_tuneshine_webp(path: Path) -> bytes:
     """
     from PIL import Image, ImageEnhance, ImageFilter, ImageSequence
 
-    data = path.read_bytes()
+    if isinstance(path, (bytes, bytearray)):
+        data, label = bytes(path), name
+    else:
+        data, label = path.read_bytes(), path.name
     with Image.open(io.BytesIO(data)) as im:
         if (im.format == "WEBP" and im.size == (PANEL, PANEL) and len(data) <= MAX_UPLOAD):
             return data  # already panel-ready
@@ -242,25 +251,41 @@ def to_tuneshine_webp(path: Path) -> bytes:
         frames = frames[::2]
         out = encode(frames, durations, lossless=False, quality=80)
     if len(out) > MAX_UPLOAD:
-        raise ValueError(f"{path.name} is still over 768 kB after shrinking")
+        raise ValueError(f"{label} is still over 768 kB after shrinking")
     return out
 
 
 class IdleLibrary:
-    """Shuffled rotation over the images in the idle folders."""
+    """The idle images: built-in scenes plus your folders, in a shuffled rotation.
 
-    def __init__(self, dirs: list[Path]):
-        self.dirs = dirs
+    Each image has an id "<source>/<file name>", e.g. "built-in/forest.webp" or
+    "mine/beach.jpg". The first folder of yours is "mine" (uploads go there).
+    """
+
+    def __init__(self, dirs: list[Path], builtin: Path | None = None):
+        self.sources: list[tuple[str, Path]] = []
+        mine = 0
+        for d in dirs:
+            if builtin is not None and d.resolve() == builtin.resolve():
+                self.sources.append(("built-in", d))
+            else:
+                mine += 1
+                self.sources.append(("mine" if mine == 1 else f"mine{mine}", d))
         self.cache: dict[Path, tuple[float, bytes | None]] = {}  # None = failed
-        self.playlist: list[Path] = []
-        self.last: Path | None = None
+        self.playlist: list[str] = []
+        self.last: str | None = None
 
-    def files(self) -> list[Path]:
-        found = []
-        for d in self.dirs:
+    @property
+    def upload_dir(self) -> Path | None:
+        return next((d for label, d in self.sources if label == "mine"), None)
+
+    def items(self) -> dict[str, Path]:
+        found: dict[str, Path] = {}
+        for label, d in self.sources:
             if d.is_dir():
-                found += [p for p in sorted(d.iterdir())
-                          if p.suffix.lower() in IMAGE_SUFFIXES and not p.name.startswith(".")]
+                for p in sorted(d.iterdir(), key=lambda p: p.name.lower()):
+                    if p.suffix.lower() in IMAGE_SUFFIXES and not p.name.startswith("."):
+                        found[f"{label}/{p.name}"] = p
         return found
 
     def load(self, path: Path) -> bytes | None:
@@ -279,24 +304,32 @@ class IdleLibrary:
         self.cache[path] = (mtime, data)
         return data
 
-    def next(self) -> tuple[str, bytes] | None:
-        """Next image in the shuffled rotation, rescanning the folders as needed."""
+    def get(self, item_id: str) -> bytes | None:
+        path = self.items().get(item_id)
+        return self.load(path) if path else None
+
+    def next(self, skip: set[str] | frozenset = frozenset()) -> tuple[str, bytes] | None:
+        """Next (id, image) in the shuffled rotation, rescanning the folders as needed."""
         for _ in range(2):
             if not self.playlist:
-                files = self.files()
-                random.shuffle(files)
-                if len(files) > 1 and files[0] == self.last:
-                    files.append(files.pop(0))  # no immediate repeat across reshuffles
-                self.playlist = files
+                ids = [i for i in self.items() if i not in skip]
+                random.shuffle(ids)
+                if len(ids) > 1 and ids[0] == self.last:
+                    ids.append(ids.pop(0))  # no immediate repeat across reshuffles
+                self.playlist = ids
             while self.playlist:
-                path = self.playlist.pop(0)
-                if not path.exists():
+                item_id = self.playlist.pop(0)
+                if item_id in skip:
                     continue
-                data = self.load(path)
+                data = self.get(item_id)
                 if data:
-                    self.last = path
-                    return path.stem, data
+                    self.last = item_id
+                    return item_id, data
         return None
+
+
+def title_of(item_id: str) -> str:
+    return Path(item_id).stem.replace("-", " ").replace("_", " ")
 
 
 # --------------------------------------------------------------------------
@@ -449,6 +482,7 @@ class PlantWatch:
         self.next_poll = 0.0
         self.thirsty = False
         self.moisture: float | None = None
+        self.state: str | None = None
         self.happy_until = 0.0
         self.failures = 0
         self.images: dict[str, bytes] = {}
@@ -474,6 +508,7 @@ class PlantWatch:
             log.info("plant: Home Assistant reachable again")
         self.failures = 0
         attrs = st.get("attributes") or {}
+        self.state = st.get("state")
         try:
             self.moisture = float(attrs.get("moisture"))
         except (TypeError, ValueError):
@@ -508,39 +543,124 @@ class PlantWatch:
 # Main loop
 
 
+@dataclass
+class Settings:
+    """What the web app can change. Saved to STATE_DIR/settings.json."""
+    rotate_minutes: float = 10
+    busy_enabled: bool = True
+    plant_enabled: bool = True
+    disabled: list[str] = field(default_factory=list)   # ids left out of the rotation
+
+    @classmethod
+    def load(cls, cfg: Config) -> "Settings":
+        s = cls(rotate_minutes=cfg.rotate_minutes)
+        path = cfg.state_dir / "settings.json" if cfg.state_dir else None
+        if path and path.exists():
+            try:
+                raw = json.loads(path.read_text())
+                for key in ("rotate_minutes", "busy_enabled", "plant_enabled", "disabled"):
+                    if key in raw:
+                        setattr(s, key, raw[key])
+            except Exception as exc:
+                log.warning("ignoring unreadable settings.json: %s", exc)
+        s.path = path
+        return s
+
+    def save(self) -> None:
+        path = getattr(self, "path", None)
+        if not path:
+            return
+        data = {k: getattr(self, k) for k in ("rotate_minutes", "busy_enabled",
+                                               "plant_enabled", "disabled")}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2))
+        tmp.replace(path)
+
+
+SPECIALS = {  # smart scenes: they can be tried and switched off, never deleted
+    "busy": "Busy light",
+    "plant-thirsty-0": "Dumbo, very thirsty",
+    "plant-thirsty-2": "Dumbo, thirsty",
+    "plant-happy": "Dumbo, just watered",
+}
+SPECIAL_SETTING = {"busy": "busy_enabled", "plant": "plant_enabled"}
+
+
 class Agent:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.device = Tuneshine(cfg.tuneshine_url)
         self.calendar = Calendar(cfg)
         self.image = cfg.busy_image.read_bytes()
-        self.library = IdleLibrary(cfg.idle_dirs)
+        self.library = IdleLibrary(cfg.idle_dirs, cfg.builtin_idle_dir)
         self.plant = PlantWatch(cfg)
-        self.idle_name: str | None = None      # idle image currently chosen
+        self.settings = Settings.load(cfg)
+        self.lock = threading.RLock()          # tick vs. web requests
+        self.wake = threading.Event()          # web requests wake the loop early
+        self.idle_id: str | None = None        # idle image currently chosen
         self.idle_data: bytes | None = None
         self.next_rotate = 0.0                 # time.monotonic() deadline
+        self.pinned = False
+        self.preview: tuple[str, str, bytes, float] | None = None  # id, title, data, until
         self.posted_until: datetime | None = None
+        self.sent: dict[str, bytes] = {}       # itemId -> image we last posted
+        self.showing: dict = {"kind": "starting"}
+        self.state: dict = {}                  # last /state from the Tuneshine
+        self.device_ok = False
         self.last_status = None
         self.warned_clock = False
         self.running = True
+
+    # -- helpers ----------------------------------------------------------
 
     def status(self, text: str) -> None:
         if text != self.last_status:
             log.info(text)
             self.last_status = text
 
+    def _show_idle(self, key: str, title: str, data: bytes) -> None:
+        self.device.show_idle(data, title, key)
+        self._posted(key, data)
+
+    def _posted(self, key: str | None, data: bytes | None = None) -> None:
+        """Remember what we just put on the Tuneshine (for the web app's mirror)."""
+        self.sent = {key: data} if key else {}
+        self.state = {**self.state, "localMetadata": {"itemId": key} if key else None}
+
     def pick_idle(self) -> None:
-        picked = self.library.next()
-        self.idle_name, self.idle_data = picked if picked else (None, None)
-        self.next_rotate = time.monotonic() + self.cfg.rotate_minutes * 60
+        skip = set(self.settings.disabled)
+        # never "change" to the image already showing, unless it's the only one
+        picked = self.library.next(skip | {self.idle_id}) or self.library.next(skip)
+        self.idle_id, self.idle_data = picked if picked else (None, None)
+        self.next_rotate = time.monotonic() + self.settings.rotate_minutes * 60
+
+    def special(self, name: str) -> bytes | None:
+        if name == "busy":
+            return self.image
+        if name.startswith("plant-"):
+            path = self.cfg.plant_dir / f"{name[len('plant-'):]}.webp"
+            return path.read_bytes() if path.exists() else None
+        return None
+
+    # -- the loop ---------------------------------------------------------
 
     def tick(self) -> None:
+        with self.lock:
+            self._tick()
+
+    def _tick(self) -> None:
         now = utcnow()
         self.calendar.refresh_if_due(now)
-        self.plant.refresh_if_due()
-        until = busy_until(self.calendar.intervals, now)
+        if self.settings.plant_enabled:
+            self.plant.refresh_if_due()
+        until = busy_until(self.calendar.intervals, now) if self.settings.busy_enabled else None
 
-        st = self.device.state()
+        try:
+            st = self.device.state()
+        except Exception:
+            self.device_ok = False
+            raise
+        self.device_ok, self.state = True, st
         remote = st.get("remoteMetadata") or {}
         local = st.get("localMetadata") or {}
         item = str(local.get("itemId") or "")
@@ -549,6 +669,7 @@ class Agent:
         foreign_local = bool(local) and not item.startswith(PREFIX)
 
         if foreign_local:
+            self.showing = {"kind": "other", "title": local.get("trackName") or "Another app"}
             self.status("another app's image is on the Tuneshine; leaving it alone")
             return
 
@@ -557,8 +678,10 @@ class Agent:
             if not busy_showing or self.posted_until != until:
                 clock_synced = bool((st.get("schedule") or {}).get("clockSynced"))
                 self.device.show_busy(self.image, until, clock_synced)
+                self._posted(BUSY_ID, self.image)
                 self.posted_until = until
                 log.info("showing busy until %s", until.astimezone().strftime("%H:%M"))
+            self.showing = {"kind": "busy", "title": "Busy light", "until": until.isoformat()}
             self.status(f"busy until {until.astimezone().strftime('%H:%M')}")
             return
         self.posted_until = None
@@ -568,47 +691,205 @@ class Agent:
         if music_playing:
             if busy_showing:
                 self.device.clear()
+                self._posted(None)
                 log.info("cleared busy image (music playing)")
+            self.showing = {"kind": "music", "title": remote.get("trackName") or "Music",
+                            "artist": remote.get("artistName"), "album": remote.get("albumName")}
             self.status("music playing; artwork wins" + (" (meeting on)" if until else ""))
             return
 
-        # 3) Plant reminder: Dumbo needs water (or was just watered).
-        scene = self.plant.scene()
+        # 3) A scene you are trying from the web app.
+        if self.preview and time.monotonic() < self.preview[3]:
+            pid, title, data, end = self.preview
+            key = PREFIX + "preview:" + pid
+            if item != key:
+                self._show_idle(key, title, data)
+                log.info("previewing %s", pid)
+            self.showing = {"kind": "preview", "id": pid, "title": title,
+                            "seconds_left": int(end - time.monotonic())}
+            return
+        self.preview = None
+
+        # 4) Plant reminder: Dumbo needs water (or was just watered).
+        scene = self.plant.scene() if self.settings.plant_enabled else None
         if scene:
             name, data = scene
             if item != IDLE_PREFIX + name:
-                self.device.show_idle(data, name)
+                self._show_idle(IDLE_PREFIX + name, name, data)
                 log.info("showing %s", name)
+            self.showing = {"kind": "plant", "id": name,
+                            "title": "Dumbo was watered" if name == "plant-happy"
+                            else "Dumbo needs water"}
             self.status(f"free, plant scene: {name}")
             return
 
-        # 4) Idle art, rotating every ROTATE_MINUTES.
-        if self.idle_name is None or time.monotonic() >= self.next_rotate:
+        # 5) Idle art, rotating every rotate_minutes unless pinned.
+        if (self.idle_id is None
+                or (not self.pinned and time.monotonic() >= self.next_rotate)
+                or (not self.pinned and self.idle_id in self.settings.disabled)
+                or (self.idle_id not in self.library.items())):
             self.pick_idle()
-        if self.idle_name is None:
+        if self.idle_id is None:
             if busy_showing:
                 self.device.clear()
+                self._posted(None)
                 log.info("cleared busy image (meeting over)")
+            self.showing = {"kind": "none", "title": "Nothing in the rotation"}
             self.status("free (no idle images)")
             return
-        if item != IDLE_PREFIX + self.idle_name:
-            self.device.show_idle(self.idle_data, self.idle_name)
-            log.info("showing idle image %s", self.idle_name)
+        key = IDLE_PREFIX + self.idle_id
+        if item != key:
+            self._show_idle(key, title_of(self.idle_id), self.idle_data)
+            log.info("showing idle image %s", self.idle_id)
             clock = st.get("clock") or {}
             if clock.get("enabled") and not self.warned_clock:
                 log.warning("the Tuneshine clock is on and draws over idle images; "
                             "turn it off in the Tuneshine app to see them")
                 self.warned_clock = True
-        self.status(f"free, idle image: {self.idle_name}")
+        self.showing = {"kind": "idle", "id": self.idle_id, "title": title_of(self.idle_id)}
+        self.status(f"free, idle image: {self.idle_id}")
+
+    # -- actions from the web app -----------------------------------------
+
+    def play(self, item_id: str, pin: bool = False) -> None:
+        with self.lock:
+            data = self.library.get(item_id)
+            if not data:
+                raise KeyError(item_id)
+            self.idle_id, self.idle_data = item_id, data
+            self.next_rotate = time.monotonic() + self.settings.rotate_minutes * 60
+            self.pinned = pin
+            self.preview = None
+        self.wake.set()
+
+    def set_pinned(self, pinned: bool) -> None:
+        with self.lock:
+            self.pinned = pinned
+            if not pinned:
+                self.next_rotate = time.monotonic() + self.settings.rotate_minutes * 60
+        self.wake.set()
+
+    def skip(self) -> None:
+        with self.lock:
+            self.pinned = False
+            self.preview = None
+            self.next_rotate = 0.0
+        self.wake.set()
+
+    def try_scene(self, scene_id: str, seconds: int = 60) -> None:
+        with self.lock:
+            if scene_id in SPECIALS:
+                data, title = self.special(scene_id), SPECIALS[scene_id]
+            else:
+                data, title = self.library.get(scene_id), title_of(scene_id)
+            if not data:
+                raise KeyError(scene_id)
+            self.preview = (scene_id, title, data, time.monotonic() + seconds)
+        self.wake.set()
+
+    def stop_preview(self) -> None:
+        with self.lock:
+            self.preview = None
+        self.wake.set()
+
+    def update_settings(self, changes: dict) -> None:
+        with self.lock:
+            s = self.settings
+            if "rotate_minutes" in changes:
+                s.rotate_minutes = max(1.0, min(24 * 60.0, float(changes["rotate_minutes"])))
+                self.next_rotate = min(self.next_rotate, time.monotonic() + s.rotate_minutes * 60)
+            for key in ("busy_enabled", "plant_enabled"):
+                if key in changes:
+                    setattr(s, key, bool(changes[key]))
+            for item_id, on in (changes.get("enabled") or {}).items():
+                if on and item_id in s.disabled:
+                    s.disabled.remove(item_id)
+                elif not on and item_id not in s.disabled:
+                    s.disabled.append(item_id)
+            s.save()
+        self.wake.set()
+
+    def set_brightness(self, active: int | None = None, idle: int | None = None) -> None:
+        body = {k: max(1, min(100, int(v))) for k, v in (("active", active), ("idle", idle))
+                if v is not None}
+        if body:
+            _http("POST", f"{self.cfg.tuneshine_url}/brightness", json.dumps(body).encode(),
+                  "application/json", timeout=5)
+        self.wake.set()
+
+    # -- what the web app reads -------------------------------------------
+
+    def snapshot(self) -> dict:
+        now = utcnow()
+        st = self.state or {}
+        upcoming = [(s, e) for s, e in self.calendar.intervals if e > now]
+        cal: dict = {"ok": bool(self.calendar.intervals) or self.cfg.calendar_url is not None,
+                     "enabled": self.settings.busy_enabled}
+        if upcoming:
+            s, e = upcoming[0]
+            cal["in_meeting"] = s <= now
+            cal["start"], cal["end"] = s.isoformat(), e.isoformat()
+        p = self.plant
+        brightness = (st.get("config") or {}).get("brightness") or {}
+        return {
+            "showing": self.showing,
+            "device": {"ok": self.device_ok, "name": st.get("name"),
+                       "brightness": {"active": brightness.get("active"),
+                                      "idle": brightness.get("idle")},
+                       "clock_on": bool((st.get("clock") or {}).get("enabled"))},
+            "rotation": {"id": self.idle_id, "pinned": self.pinned,
+                         "next_in": max(0, int(self.next_rotate - time.monotonic())),
+                         "minutes": self.settings.rotate_minutes},
+            "calendar": cal,
+            "plant": {"available": p.enabled, "enabled": self.settings.plant_enabled,
+                      "entity": self.cfg.plant_entity, "state": p.state,
+                      "moisture": p.moisture, "thirsty": p.thirsty,
+                      "reachable": p.enabled and p.failures == 0 and p.state is not None},
+            "settings": {"busy_enabled": self.settings.busy_enabled,
+                         "plant_enabled": self.settings.plant_enabled,
+                         "rotate_minutes": self.settings.rotate_minutes},
+            "uploads": self.library.upload_dir is not None,
+            "image_key": self._image_key(),
+        }
+
+    def _image_key(self) -> str:
+        st = self.state or {}
+        local = st.get("localMetadata") or {}
+        remote = st.get("remoteMetadata") or {}
+        if remote.get("idle") is False:
+            return "remote:" + str(remote.get("imageUrl") or remote.get("itemId"))
+        if local:
+            return "local:" + str(local.get("itemId"))
+        return "remote:" + str(remote.get("imageUrl") or remote.get("itemId"))
+
+    def library_listing(self) -> dict:
+        disabled = set(self.settings.disabled)
+        items = [{"id": i, "title": title_of(i), "source": i.split("/", 1)[0],
+                  "enabled": i not in disabled, "deletable": i.startswith("mine/")}
+                 for i in self.library.items()]
+        specials = []
+        for k, v in SPECIALS.items():
+            setting = SPECIAL_SETTING[k.split("-", 1)[0]]
+            available = setting != "plant_enabled" or self.plant.enabled
+            specials.append({"id": k, "title": v, "setting": setting, "available": available,
+                             "enabled": available and getattr(self.settings, setting),
+                             "deletable": False})
+        return {"items": items, "specials": specials}
+
+    # -- run --------------------------------------------------------------
 
     def shutdown(self, *_):
         self.running = False
+        self.wake.set()
 
     def run(self) -> None:
         signal.signal(signal.SIGTERM, self.shutdown)
         signal.signal(signal.SIGINT, self.shutdown)
         log.info("tuneshine-agent starting: device=%s poll=%ss", self.cfg.tuneshine_url,
                  self.cfg.poll_seconds)
+        if self.cfg.web_port:
+            import web
+            web.start(self, self.cfg.web_port)
         failures = 0
         while self.running:
             try:
@@ -620,9 +901,8 @@ class Agent:
                     log.warning("Tuneshine unreachable (%s), attempt %d", exc, failures)
             except Exception:
                 log.exception("unexpected error")
-            deadline = time.monotonic() + self.cfg.poll_seconds
-            while self.running and time.monotonic() < deadline:
-                time.sleep(0.25)
+            self.wake.wait(self.cfg.poll_seconds)
+            self.wake.clear()
         # On shutdown, take our image down so the Tuneshine's own idle screen returns.
         try:
             st = self.device.state()

@@ -10,6 +10,21 @@ What the Tuneshine shows, from highest priority to lowest:
 4. **Idle art**, rotating: the built-in animations in `assets/idle/` plus anything in `IMAGES_DIR`
 5. **The Tuneshine's own idle screen**
 
+## Web app
+
+Open `http://<your NAS>:8765` on any device at home. It has:
+
+- **Now showing**: a live LED-style mirror of the Tuneshine, with **Next** and **Pin** for the idle art.
+- **Status**: your next meeting and how Dumbo is doing.
+- **Idle art**: tap any image to play it now (it stays until the next change), play and pin it, or take it out of the rotation. Built-in art can only be switched off; your own uploads can also be deleted.
+- **Add image**: upload a photo, GIF or WebP from your phone or computer. You see exactly how it will look on the LEDs before it joins the rotation.
+- **Smart scenes**: the busy light and Dumbo scenes. Try any of them on the Tuneshine for a minute, or switch them off. They can't be deleted.
+- **Settings**: how often idle art changes, the busy light and Dumbo switches, and the Tuneshine's idle and active brightness.
+
+There's no login, so keep it on your home network (don't forward the port or put it behind a public tunnel). Changes only go through same-site requests, so other websites can't drive it from your browser.
+
+Music still always wins, and the busy light still covers idle art during meetings. A scene you try from the web app shows above Dumbo and the idle art for its minute.
+
 ## Idle art
 
 - Built-in scenes are lossless 64x64 pixel art: ocean, sunrise, forest, night, and a sleeping Russian Blue cat. The cat wakes up and yawns about every 2 minutes. `tools/make_idle_animations.py` and `tools/make_cat_animation.py` regenerate them.
@@ -72,6 +87,8 @@ Idle images (`idle: true`) would be simpler, but the Tuneshine draws its clock o
 | `PLANT_ENTITY` | | Plant entity to watch, e.g. `plant.dumbo`. Off when empty |
 | `PLANT_POLL_SECONDS` | `60` | How often to check the plant |
 | `PLANT_HAPPY_SECONDS` | `180` | How long the "watered" scene stays up |
+| `WEB_PORT` | | Port for the web app, e.g. `8765`. Off when empty |
+| `STATE_DIR` | | Folder where the web app saves its settings (must be writable) |
 | `FAKE_MEETING` | | Testing: `START:DURATION` in seconds from now, e.g. `10:40` |
 | `LOG_LEVEL` | `INFO` | |
 

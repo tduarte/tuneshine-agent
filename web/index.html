@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0c10">
+<title>Tuneshine</title>
+<style>
+  :root {
+    --bg: #0b0c10; --card: #15161d; --card-2: #1c1e27; --line: #2a2d3a;
+    --text: #ececf2; --muted: #9a9db0; --accent: #8c9bff; --accent-ink: #0d0f1a;
+    --good: #5ad19a; --warn: #f2b84b; --bad: #ff6b7a; --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    padding: env(safe-area-inset-top) 0 calc(32px + env(safe-area-inset-bottom));
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 0 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 18px 0 14px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 28px 0 12px; font-weight: 600; }
+  .conn { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--good); box-shadow: 0 0 8px var(--good); }
+  .dot.bad { background: var(--bad); }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+
+  /* LED look: pixel-perfect scaling, round dots on big previews */
+  .led { background: #000; border-radius: 12px; padding: 4%; aspect-ratio: 1; overflow: hidden; }
+  .led img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .led.dots img {
+    -webkit-mask: radial-gradient(circle, #000 52%, transparent 74%) 0 0 / calc(100% / 64) calc(100% / 64);
+            mask: radial-gradient(circle, #000 52%, transparent 74%) 0 0 / calc(100% / 64) calc(100% / 64);
+    filter: saturate(1.15) brightness(1.15);
+  }
+  .led img[hidden] { display: none; }
+
+  .now { display: grid; grid-template-columns: minmax(0, 260px) 1fr; gap: 22px; padding: 18px; align-items: center; }
+  .now .led { width: 100%; }
+  .eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 600; }
+  .now-title { font-size: 26px; font-weight: 650; margin: 4px 0 2px; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+  .now-detail { color: var(--muted); min-height: 1.45em; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  @media (max-width: 620px) {
+    .now { grid-template-columns: 1fr; }
+    .now .led { max-width: 300px; margin: 0 auto; }
+    .now-text { text-align: center; }
+    .now .actions { justify-content: center; }
+  }
+
+  button, .btn {
+    font: inherit; font-weight: 600; font-size: 14px; color: var(--text); background: var(--card-2);
+    border: 1px solid var(--line); border-radius: 999px; padding: 9px 16px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; min-height: 40px;
+  }
+  button:hover, .btn:hover { border-color: #3c4052; }
+  button:focus-visible, .btn:focus-visible, .tile:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  button.danger { color: var(--bad); }
+  button[disabled] { opacity: .5; cursor: default; }
+
+  .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+  .stat { padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; }
+  .stat .icon { font-size: 20px; line-height: 1; margin-top: 2px; }
+  .stat b { display: block; font-size: 14px; }
+  .stat span { color: var(--muted); font-size: 13px; }
+
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 28px 0 12px; }
+  .bar h2 { margin: 0; }
+  .chips { display: flex; gap: 6px; }
+  .chip { min-height: 32px; padding: 5px 12px; font-size: 13px; font-weight: 600; }
+  .chip[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: transparent; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; }
+  .tile {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px; text-align: left;
+    display: flex; flex-direction: column; gap: 8px; cursor: pointer; color: inherit; font: inherit; position: relative; min-width: 0;
+  }
+  .tile:hover { border-color: #3c4052; }
+  .tile .led { border-radius: 9px; padding: 0; width: 100%; }
+  .tile .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px 2px; text-transform: capitalize; }
+  .tile.off .led { opacity: .35; }
+  .badge { position: absolute; top: 12px; left: 12px; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); }
+  .badge.off { background: #000; color: var(--muted); border: 1px solid var(--line); }
+  .add-tile { align-items: center; justify-content: center; color: var(--muted); border-style: dashed; min-height: 140px; font-weight: 600; font-size: 13px; }
+  .add-tile .plus { font-size: 28px; line-height: 1; }
+  .empty { color: var(--muted); padding: 8px 2px; }
+
+  .settings { padding: 4px 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row label, .row .label { font-weight: 600; }
+  .row small { display: block; color: var(--muted); font-weight: 400; font-size: 13px; }
+  .row input[type=range] { width: min(260px, 45vw); accent-color: var(--accent); }
+  select { font: inherit; color: var(--text); background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .switch { appearance: none; width: 46px; height: 28px; border-radius: 999px; background: #3a3d4c; position: relative; cursor: pointer; flex: none; transition: background .15s; margin: 0; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch:checked { background: var(--good); }
+  .switch:checked::after { transform: translateX(18px); }
+  .warn { color: var(--warn); font-size: 13px; margin-top: 10px; }
+
+  dialog { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 20px; padding: 20px; width: min(420px, calc(100vw - 24px)); }
+  dialog::backdrop { background: rgba(0,0,0,.6); backdrop-filter: blur(3px); }
+  dialog .led { width: 100%; max-width: 320px; margin: 0 auto 14px; }
+  dialog h3 { margin: 0; font-size: 20px; text-transform: capitalize; overflow-wrap: anywhere; }
+  dialog .meta { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+  dialog .actions { margin-top: 18px; }
+  dialog .close { position: absolute; top: 12px; right: 12px; min-height: 34px; width: 34px; padding: 0; justify-content: center; }
+  .field { display: grid; gap: 6px; margin-top: 14px; }
+  .field input { font: inherit; color: var(--text); background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .inline { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+
+  .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; opacity: 0; transition: .2s; pointer-events: none; max-width: calc(100vw - 32px); }
+  .toast.show { opacity: 1; transform: translateX(-50%); }
+  .toast.error { background: var(--bad); color: #fff; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Tuneshine</h1>
+    <div class="conn"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></div>
+  </header>
+
+  <section class="card now" aria-labelledby="now-title">
+    <div class="led dots"><img id="now-img" alt="What the Tuneshine is showing" hidden></div>
+    <div class="now-text">
+      <div class="eyebrow" id="now-kind">Now showing</div>
+      <div class="now-title" id="now-title">…</div>
+      <div class="now-detail" id="now-detail"></div>
+      <div class="actions" id="now-actions"></div>
+    </div>
+  </section>
+
+  <div class="status">
+    <div class="card stat"><div class="icon" aria-hidden="true">📅</div><div><b id="cal-title">Calendar</b><span id="cal-detail">…</span></div></div>
+    <div class="card stat"><div class="icon" aria-hidden="true">🪴</div><div><b id="plant-title">Dumbo</b><span id="plant-detail">…</span></div></div>
+  </div>
+
+  <div class="bar">
+    <h2>Idle art</h2>
+    <div class="chips" role="group" aria-label="Filter">
+      <button class="chip" data-filter="all" aria-pressed="true">All</button>
+      <button class="chip" data-filter="built-in" aria-pressed="false">Built-in</button>
+      <button class="chip" data-filter="mine" aria-pressed="false">Mine</button>
+    </div>
+  </div>
+  <div class="grid" id="library"></div>
+
+  <h2>Smart scenes</h2>
+  <div class="grid" id="specials"></div>
+
+  <h2>Settings</h2>
+  <section class="card settings">
+    <div class="row">
+      <div class="label">Change idle art every<small>Picking something plays it until the next change.</small></div>
+      <select id="rotate" aria-label="Change idle art every">
+        <option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option>
+        <option value="15">15 min</option><option value="30">30 min</option><option value="60">1 hour</option>
+        <option value="180">3 hours</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="busy">Busy light<small>Show the red and purple drift during work meetings.</small></label>
+      <input type="checkbox" class="switch" role="switch" id="busy">
+    </div>
+    <div class="row">
+      <label for="plant">Dumbo reminder<small>Show the sad Monstera when Dumbo needs water.</small></label>
+      <input type="checkbox" class="switch" role="switch" id="plant">
+    </div>
+    <div class="row">
+      <label for="b-idle">Idle art brightness<small id="b-idle-val">–</small></label>
+      <input type="range" id="b-idle" min="1" max="100">
+    </div>
+    <div class="row">
+      <label for="b-active">Music and busy light brightness<small id="b-active-val">–</small></label>
+      <input type="range" id="b-active" min="1" max="100">
+    </div>
+  </section>
+  <p class="warn" id="clock-warn" hidden>The Tuneshine clock is on and covers idle art. Turn it off in the Tuneshine app.</p>
+</main>
+
+<input type="file" id="file" accept="image/*" class="sr" tabindex="-1">
+
+<dialog id="item-dlg" aria-labelledby="item-title">
+  <button class="close" data-close aria-label="Close">✕</button>
+  <div class="led dots"><img id="item-img" alt=""></div>
+  <h3 id="item-title"></h3>
+  <p class="meta" id="item-meta"></p>
+  <div class="inline" id="item-toggle-row">
+    <input type="checkbox" class="switch" role="switch" id="item-enabled">
+    <label for="item-enabled" id="item-toggle-label">In the rotation</label>
+  </div>
+  <div class="actions" id="item-actions"></div>
+</dialog>
+
+<dialog id="upload-dlg" aria-labelledby="upload-title">
+  <button class="close" data-close aria-label="Close">✕</button>
+  <div class="led dots"><img id="upload-img" alt="Preview of your image on the Tuneshine"></div>
+  <h3 id="upload-title" style="text-transform:none">How it will look</h3>
+  <p class="meta" id="upload-meta"></p>
+  <div class="field">
+    <label for="upload-name">Name</label>
+    <input id="upload-name" maxlength="40" autocomplete="off">
+  </div>
+  <div class="actions">
+    <button class="primary" id="upload-play">Add and play now</button>
+    <button id="upload-add">Add</button>
+    <button data-close>Discard</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const enc = encodeURIComponent;
+let status = null, library = { items: [], specials: [] }, filter = "all";
+let fetchedAt = 0, nowKey = null, openItem = null, staged = null;
+
+async function api(path, body) {
+  const opts = body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function toast(msg, error = false) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast show" + (error ? " error" : "");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.className = "toast", 2600);
+}
+
+async function act(path, body, done) {
+  try { await api(path, body); if (done) toast(done); }
+  catch (e) { toast(e.message, true); }
+  setTimeout(refresh, 400); setTimeout(refresh, 2500);
+}
+
+const time = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const day = (iso) => {
+  const d = new Date(iso), t = new Date();
+  if (d.toDateString() === t.toDateString()) return "today";
+  t.setDate(t.getDate() + 1);
+  if (d.toDateString() === t.toDateString()) return "tomorrow";
+  return d.toLocaleDateString([], { weekday: "long" });
+};
+const mmss = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`
+  : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`;
+const mediaUrl = (id, special) => special ? `/media/special/${enc(id)}` : `/media/${enc(id)}`;
+
+function button(label, onClick, cls = "") {
+  const b = document.createElement("button");
+  b.textContent = label; if (cls) b.className = cls;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+// ---- now showing -----------------------------------------------------------
+
+function renderNow() {
+  const s = status, sh = s.showing || {}, rot = s.rotation;
+  const left = Math.max(0, rot.next_in - Math.floor((Date.now() - fetchedAt) / 1000));
+  let kind = "Now showing", title = sh.title || "…", detail = "";
+  const actions = [];
+  if (!s.device.ok) { kind = "Offline"; title = "Can't reach the Tuneshine"; detail = "Is it plugged in and on Wi-Fi?"; }
+  else if (sh.kind === "idle") {
+    kind = "Idle art";
+    detail = rot.pinned ? "Pinned. It stays until you unpin it." : `Next change in ${mmss(left)}`;
+    actions.push(button("Next", () => act("/api/skip", {}, "Skipping")));
+    actions.push(rot.pinned ? button("Unpin", () => act("/api/pin", { pinned: false }, "Unpinned"))
+                            : button("Pin", () => act("/api/pin", { pinned: true }, "Pinned")));
+  } else if (sh.kind === "music") {
+    kind = "Music"; detail = [sh.artist, sh.album].filter(Boolean).join(" · ") || "Album artwork always comes first";
+  } else if (sh.kind === "busy") {
+    kind = "In a meeting"; detail = `Until ${time(sh.until)}`;
+  } else if (sh.kind === "preview") {
+    kind = "Trying"; detail = `${Math.max(0, sh.seconds_left - Math.floor((Date.now() - fetchedAt) / 1000))} s left`;
+    actions.push(button("Stop", () => act("/api/try/stop", {}, "Stopped")));
+  } else if (sh.kind === "plant") {
+    kind = "Dumbo"; detail = sh.title === "Dumbo needs water" ? "Water me, please 💧" : "Thank you! 💚";
+  } else if (sh.kind === "other") {
+    kind = "Another app"; detail = "Leaving it alone";
+  } else if (sh.kind === "none") {
+    kind = "Idle art"; detail = "Turn something on below";
+  }
+  $("#now-kind").textContent = kind;
+  $("#now-title").textContent = title;
+  $("#now-detail").textContent = detail;
+  $("#now-actions").replaceChildren(...actions);
+
+  if (s.image_key !== nowKey) {
+    nowKey = s.image_key;
+    const img = $("#now-img");
+    img.onload = () => img.hidden = false;
+    img.onerror = () => { img.hidden = true; nowKey = null; };  // retry on the next refresh
+    img.src = `/api/now?k=${enc(nowKey)}`;
+    img.alt = `The Tuneshine is showing: ${title}`;
+  }
+}
+
+function renderStatus() {
+  const s = status;
+  $("#dot").className = "dot " + (s.device.ok ? "ok" : "bad");
+  $("#conn").textContent = s.device.ok ? (s.device.name || "Connected") : "Offline";
+
+  const c = s.calendar;
+  if (!c.enabled) { $("#cal-title").textContent = "Busy light off"; $("#cal-detail").textContent = "Meetings won't show"; }
+  else if (c.in_meeting) { $("#cal-title").textContent = "In a meeting"; $("#cal-detail").textContent = `Until ${time(c.end)}`; }
+  else if (c.start) { $("#cal-title").textContent = "Next meeting"; $("#cal-detail").textContent = `${day(c.start)}, ${time(c.start)} – ${time(c.end)}`; }
+  else { $("#cal-title").textContent = "No meetings"; $("#cal-detail").textContent = "Nothing in the next 2 days"; }
+
+  const p = s.plant;
+  const moist = p.moisture == null ? "" : ` · ${Math.round(p.moisture)}% moisture`;
+  if (!p.available) { $("#plant-title").textContent = "Dumbo"; $("#plant-detail").textContent = "Not set up"; }
+  else if (!p.enabled) { $("#plant-title").textContent = "Dumbo reminder off"; $("#plant-detail").textContent = "Turn it on in settings"; }
+  else if (!p.reachable) { $("#plant-title").textContent = "Dumbo"; $("#plant-detail").textContent = "Can't reach Home Assistant"; }
+  else if (p.thirsty) { $("#plant-title").textContent = "Dumbo needs water"; $("#plant-detail").textContent = `Thirsty${moist}`; }
+  else { $("#plant-title").textContent = "Dumbo is happy"; $("#plant-detail").textContent = `Doing fine${moist}`; }
+
+  const st = s.settings;
+  if (document.activeElement !== $("#rotate")) {
+    const sel = $("#rotate"), v = String(st.rotate_minutes);
+    if (![...sel.options].some(o => o.value === v)) sel.add(new Option(`${v} min`, v));
+    sel.value = v;
+  }
+  $("#busy").checked = st.busy_enabled;
+  $("#plant").checked = st.plant_enabled && p.available;
+  $("#plant").disabled = !p.available;
+  for (const k of ["idle", "active"]) {
+    const v = s.device.brightness[k], el = $(`#b-${k}`);
+    if (v != null && document.activeElement !== el) { el.value = v; $(`#b-${k}-val`).textContent = `${v}%`; }
+  }
+  $("#clock-warn").hidden = !s.device.clock_on;
+}
+
+// ---- library ---------------------------------------------------------------
+
+function tile(item, special) {
+  const b = document.createElement("button");
+  b.className = "tile" + (item.enabled === false ? " off" : "");
+  const isNow = !special && status && status.showing.kind === "idle" && status.rotation.id === item.id;
+  b.innerHTML = `<div class="led"><img loading="lazy" alt=""></div><div class="name"></div>`;
+  b.querySelector("img").src = mediaUrl(item.id, special);
+  b.querySelector(".name").textContent = item.title;
+  b.setAttribute("aria-label", `${item.title}${isNow ? ", showing now" : ""}${item.enabled === false ? ", not in rotation" : ""}`);
+  if (isNow || item.enabled === false) {
+    const badge = document.createElement("span");
+    badge.className = "badge" + (isNow ? "" : " off");
+    badge.textContent = isNow ? "Now" : "Off";
+    b.append(badge);
+  }
+  b.addEventListener("click", () => openDialog(item, special));
+  return b;
+}
+
+function renderLibrary() {
+  const items = library.items.filter(i => filter === "all" || i.source === filter);
+  const tiles = items.map(i => tile(i, false));
+  if (status && status.uploads && filter !== "built-in") {
+    const add = document.createElement("button");
+    add.className = "tile add-tile";
+    add.innerHTML = `<span class="plus" aria-hidden="true">+</span>Add image`;
+    add.addEventListener("click", () => $("#file").click());
+    tiles.push(add);
+  }
+  if (!tiles.length) {
+    const p = document.createElement("p"); p.className = "empty"; p.textContent = "Nothing here yet.";
+    tiles.push(p);
+  }
+  $("#library").replaceChildren(...tiles);
+  $("#specials").replaceChildren(...library.specials.map(i => tile(i, true)));
+}
+
+function openDialog(item, special) {
+  openItem = { item, special };
+  $("#item-img").src = mediaUrl(item.id, special);
+  $("#item-img").alt = `Preview of ${item.title}`;
+  $("#item-title").textContent = item.title;
+  const shared = special && item.setting === "plant_enabled" ? " Switches all the Dumbo scenes." : "";
+  $("#item-meta").textContent = special
+    ? (item.setting === "busy_enabled" ? "Shows during work meetings." : "Shows when Dumbo needs water, and after watering.") + shared
+    : item.source === "mine" ? "Your image" : "Built-in";
+  $("#item-toggle-label").textContent = special ? "On" : "In the rotation";
+  $("#item-toggle-row").hidden = special && !item.available;
+  $("#item-enabled").checked = item.enabled !== false;
+  const acts = [];
+  const close = () => $("#item-dlg").close();
+  if (special) {
+    acts.push(button("Try for 1 minute", () => { close(); act("/api/try", { id: item.id, seconds: 60 }, "Showing for a minute"); }, "primary"));
+  } else {
+    acts.push(button("Play now", () => { close(); act("/api/play", { id: item.id }, "Playing"); }, "primary"));
+    acts.push(button("Play and pin", () => { close(); act("/api/play", { id: item.id, pin: true }, "Pinned"); }));
+    if (item.deletable) acts.push(button("Delete", async () => {
+      if (!confirm(`Delete “${item.title}”? This removes the file from the images folder.`)) return;
+      close(); await act("/api/delete", { id: item.id }, "Deleted"); loadLibrary();
+    }, "danger"));
+  }
+  $("#item-actions").replaceChildren(...acts);
+  $("#item-dlg").showModal();
+}
+
+$("#item-enabled").addEventListener("change", async (e) => {
+  const { item, special } = openItem;
+  if (special) {
+    await act("/api/settings", { [item.setting]: e.target.checked },
+              `${item.setting === "busy_enabled" ? "Busy light" : "Dumbo reminder"} ${e.target.checked ? "on" : "off"}`);
+  } else {
+    await act("/api/settings", { enabled: { [item.id]: e.target.checked } },
+              e.target.checked ? "Back in the rotation" : "Left out of the rotation");
+  }
+  loadLibrary();
+});
+
+document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => b.closest("dialog").close()));
+document.querySelectorAll("dialog").forEach(d => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+
+document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => {
+  filter = c.dataset.filter;
+  document.querySelectorAll(".chip").forEach(x => x.setAttribute("aria-pressed", String(x === c)));
+  renderLibrary();
+}));
+
+// ---- upload ----------------------------------------------------------------
+
+$("#file").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  toast("Preparing preview…");
+  try {
+    const r = await fetch("/api/upload", { method: "POST", headers: { "X-Filename": enc(f.name) }, body: f });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    staged = j;
+    $("#toast").className = "toast";
+    $("#upload-img").src = `/api/staged/${j.token}.webp`;
+    $("#upload-name").value = j.name;
+    $("#upload-meta").textContent = j.frames > 1 ? `Animated · ${j.frames} frames · ${j.seconds} s loop · ${j.kb} kB`
+                                                 : `Still image · ${j.kb} kB`;
+    $("#upload-dlg").showModal();
+  } catch (err) { toast(err.message, true); }
+});
+
+async function saveUpload(play) {
+  if (!staged) return;
+  $("#upload-dlg").close();
+  try {
+    await api(`/api/staged/${staged.token}/save`, { name: $("#upload-name").value, play });
+    toast(play ? "Added and playing" : "Added to the rotation");
+    staged = null; await loadLibrary(); refresh();
+  } catch (e) { toast(e.message, true); }
+}
+$("#upload-play").addEventListener("click", () => saveUpload(true));
+$("#upload-add").addEventListener("click", () => saveUpload(false));
+
+// ---- settings --------------------------------------------------------------
+
+$("#rotate").addEventListener("change", (e) => act("/api/settings", { rotate_minutes: Number(e.target.value) }, "Saved"));
+$("#busy").addEventListener("change", async (e) => { await act("/api/settings", { busy_enabled: e.target.checked }, e.target.checked ? "Busy light on" : "Busy light off"); loadLibrary(); });
+$("#plant").addEventListener("change", async (e) => { await act("/api/settings", { plant_enabled: e.target.checked }, e.target.checked ? "Dumbo reminder on" : "Dumbo reminder off"); loadLibrary(); });
+for (const k of ["idle", "active"]) {
+  const el = $(`#b-${k}`);
+  el.addEventListener("input", () => $(`#b-${k}-val`).textContent = `${el.value}%`);
+  el.addEventListener("change", () => act("/api/brightness", { [k]: Number(el.value) }, "Brightness set"));
+}
+
+// ---- polling ---------------------------------------------------------------
+
+async function refresh() {
+  try {
+    status = await api("/api/status");
+    fetchedAt = Date.now();
+    renderStatus(); renderNow();
+    if (!refresh.libraryDone) { refresh.libraryDone = true; renderLibrary(); }
+  } catch (e) {
+    $("#dot").className = "dot bad"; $("#conn").textContent = "Agent not responding";
+  }
+}
+async function loadLibrary() {
+  try { library = await api("/api/library"); renderLibrary(); } catch (e) { toast(e.message, true); }
+}
+let lastNowId = null;
+setInterval(() => { if (status) renderNow(); }, 1000);
+setInterval(async () => {
+  await refresh();
+  const id = status && status.showing.kind === "idle" ? status.rotation.id : null;
+  if (id !== lastNowId) { lastNowId = id; renderLibrary(); }
+}, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+loadLibrary().then(refresh);
+</script>
+</body>
+</html>

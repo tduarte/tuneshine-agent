@@ -9,14 +9,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
-COPY agent.py .
+COPY agent.py web.py ./
 COPY assets ./assets
+COPY web ./web
+
+EXPOSE 8765
 
 # 568 is the TrueNAS "apps" user, which can read tinysecret's files.
 USER 568:568
 
 LABEL org.opencontainers.image.title="tuneshine-agent" \
-      org.opencontainers.image.description="Shows a busy animation on a Tuneshine while your work calendar has a meeting; music artwork always wins" \
+      org.opencontainers.image.description="Busy light, idle art, a plant reminder and a small web app for a Tuneshine; music artwork always wins" \
       org.opencontainers.image.source="https://github.com/tduarte/tuneshine-agent" \
       org.opencontainers.image.licenses="MIT"
 

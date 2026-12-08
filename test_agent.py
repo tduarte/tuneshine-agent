@@ -162,7 +162,7 @@ class ImageTests(unittest.TestCase):
         (self.dir / "notes.txt").write_text("not an image")
         lib = agent.IdleLibrary([self.dir])
         names = [lib.next()[0] for _ in range(9)]
-        self.assertEqual(set(names), {"a", "b", "c"})
+        self.assertEqual(set(names), {"mine/a.png", "mine/b.png", "mine/c.png"})
         self.assertTrue(all(x != y for x, y in zip(names, names[1:])))
 
     def test_broken_file_is_skipped(self):
@@ -170,7 +170,28 @@ class ImageTests(unittest.TestCase):
         from PIL import Image
         Image.new("RGB", (64, 64)).save(self.dir / "ok.png")
         lib = agent.IdleLibrary([self.dir])
-        self.assertEqual({lib.next()[0] for _ in range(3)}, {"ok"})
+        self.assertEqual({lib.next()[0] for _ in range(3)}, {"mine/ok.png"})
+
+    def test_library_skips_disabled(self):
+        from PIL import Image
+        for name in ("a", "b"):
+            Image.new("RGB", (64, 64)).save(self.dir / f"{name}.png")
+        lib = agent.IdleLibrary([self.dir])
+        self.assertEqual({lib.next({"mine/a.png"})[0] for _ in range(4)}, {"mine/b.png"})
+
+    def test_builtin_folder_is_labelled(self):
+        from pathlib import Path
+        builtin = Path(agent.__file__).parent / "assets" / "idle"
+        lib = agent.IdleLibrary([builtin, self.dir], builtin)
+        self.assertIn("built-in/cat.webp", lib.items())
+        self.assertEqual(lib.upload_dir, self.dir)
+
+    def test_bytes_input(self):
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (300, 300), (200, 0, 0)).save(buf, "PNG")
+        self.assertEqual(self._open(agent.to_tuneshine_webp(buf.getvalue(), "x.png")).size, (64, 64))
 
 
 class PlantTests(unittest.TestCase):
@@ -233,6 +254,108 @@ class PlantTests(unittest.TestCase):
         watch = agent.PlantWatch(cfg(hass_url="ha.local:8123", plant_entity="plant.dumbo"))
         watch.refresh_if_due()
         self.assertIsNone(watch.scene())
+
+
+
+
+class FakeDevice:
+    def __init__(self):
+        self.local = None
+        self.posts = []
+
+    def state(self):
+        return {"remoteMetadata": {"idle": True}, "localMetadata": self.local,
+                "schedule": {"clockSynced": True}, "clock": {"enabled": False}}
+
+    def post(self, image, meta):
+        self.posts.append(meta)
+        self.local = meta
+
+    def show_busy(self, image, until, clock_synced):
+        self.post(image, {"itemId": agent.BUSY_ID})
+
+    def show_idle(self, image, name, key=None):
+        self.post(image, {"itemId": key or agent.IDLE_PREFIX + name, "trackName": name})
+
+    def clear(self):
+        self.local = None
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name) / "images"
+        self.dir.mkdir()
+        for name, colour in (("red", (255, 0, 0)), ("blue", (0, 0, 255))):
+            Image.new("RGB", (64, 64), colour).save(self.dir / f"{name}.png")
+        here = Path(agent.__file__).parent
+        self.agent = agent.Agent(cfg(fake_meeting="999999:1", busy_image=here / "assets" / "busy-drift.webp",
+                                     idle_dirs=[self.dir], builtin_idle_dir=None,
+                                     state_dir=Path(self.tmp.name)))
+        self.dev = self.agent.device = FakeDevice()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_play_pin_skip(self):
+        a = self.agent
+        a.tick()
+        a.play("mine/red.png")
+        a.tick()
+        self.assertEqual(self.dev.local["itemId"], agent.IDLE_PREFIX + "mine/red.png")
+        a.set_pinned(True)
+        a.next_rotate = 0
+        a.tick()
+        self.assertEqual(a.idle_id, "mine/red.png")          # pinned: no rotation
+        a.skip()
+        a.tick()
+        self.assertEqual(a.idle_id, "mine/blue.png")
+
+    def test_disabled_items_leave_the_rotation(self):
+        a = self.agent
+        a.update_settings({"enabled": {"mine/red.png": False}})
+        for _ in range(4):
+            a.skip(); a.tick()
+            self.assertEqual(a.idle_id, "mine/blue.png")
+        saved = (self.agent.cfg.state_dir / "settings.json").read_text()
+        self.assertIn("mine/red.png", saved)
+        self.assertEqual(agent.Settings.load(self.agent.cfg).disabled, ["mine/red.png"])
+
+    def test_try_scene_then_back(self):
+        a = self.agent
+        a.tick()
+        a.try_scene("busy", seconds=60)
+        a.tick()
+        self.assertEqual(self.dev.local["itemId"], agent.PREFIX + "preview:busy")
+        self.assertEqual(a.snapshot()["showing"]["kind"], "preview")
+        a.stop_preview()
+        a.tick()
+        self.assertTrue(self.dev.local["itemId"].startswith(agent.IDLE_PREFIX + "mine/"))
+
+    def test_snapshot_and_listing(self):
+        a = self.agent
+        a.tick()
+        snap = a.snapshot()
+        self.assertEqual(snap["showing"]["kind"], "idle")
+        self.assertTrue(snap["uploads"])
+        ids = {i["id"] for i in a.library_listing()["items"]}
+        self.assertEqual(ids, {"mine/red.png", "mine/blue.png"})
+        specials = a.library_listing()["specials"]
+        self.assertTrue(all(a.special(s["id"]) for s in specials))
+        self.assertFalse(any(s["deletable"] for s in specials))
+        a.update_settings({"busy_enabled": False})
+        busy = next(s for s in a.library_listing()["specials"] if s["id"] == "busy")
+        self.assertFalse(busy["enabled"])
+
+
+class WebTests(unittest.TestCase):
+    def test_safe_stem(self):
+        import web
+        self.assertEqual(web.safe_stem("../../etc/pass wd!.png"), "pass wd")
+        self.assertEqual(web.safe_stem("...."), "image")
 
 
 if __name__ == "__main__":
