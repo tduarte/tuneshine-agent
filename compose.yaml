@@ -1,0 +1,16 @@
+services:
+  tuneshine-agent:
+    image: ghcr.io/tduarte/tuneshine-agent:latest
+    container_name: tuneshine-agent
+    restart: unless-stopped
+    user: "568:568"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TUNESHINE_URL: "http://192.168.4.24"        # reserve this IP in your router
+      CALENDAR_URL_FILE: "/secrets/WORK_CALENDAR_ICS_URL"
+      TZ: "America/Los_Angeles"
+    volumes:
+      - /mnt/SSDs/Applications/secrets:/secrets:ro  # tinysecret's folder
