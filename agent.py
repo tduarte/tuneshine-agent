@@ -409,6 +409,27 @@ class Calendar:
 # Plant (Home Assistant)
 
 
+def _why(exc: Exception) -> str:
+    """A short, secret-free reason for a failed request."""
+    import socket
+    import ssl
+    if isinstance(exc, error.HTTPError):
+        return {401: "HTTP 401: token rejected", 404: "HTTP 404: entity not found"}.get(
+            exc.code, f"HTTP {exc.code}")
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "timed out: host unreachable from the container, or wrong port"
+    if isinstance(reason, socket.gaierror):
+        return "could not resolve the host name"
+    if isinstance(reason, ConnectionRefusedError):
+        return "connection refused: wrong port?"
+    if isinstance(reason, ssl.SSLError):
+        return "TLS error: use https:// only if Home Assistant serves HTTPS"
+    if isinstance(exc, json.JSONDecodeError):
+        return "reply was not JSON: is this the Home Assistant address?"
+    return type(reason).__name__
+
+
 class PlantWatch:
     """Watches a Home Assistant plant entity and picks a plant scene.
 
@@ -421,7 +442,10 @@ class PlantWatch:
         self.cfg = cfg
         self.enabled = bool(cfg.hass_url and cfg.hass_token and cfg.plant_entity)
         base = cfg.hass_url or ""
-        self.base = (base if "://" in base else "http://" + base).rstrip("/")
+        base = base.strip().rstrip("/")
+        if "://" not in base:  # "host:port" only; port 443 means HTTPS
+            base = ("https://" if base.endswith(":443") else "http://") + base
+        self.base = base
         self.next_poll = 0.0
         self.thirsty = False
         self.moisture: float | None = None
@@ -441,8 +465,11 @@ class PlantWatch:
             self.failures += 1
             if self.failures in (1, 10) or self.failures % 60 == 0:
                 log.warning("plant: Home Assistant check failed (%s), attempt %d",
-                            type(exc).__name__, self.failures)
+                            _why(exc), self.failures)
             return
+        if not getattr(self, "_said_hello", False):
+            log.info("plant: watching %s (state %s)", self.cfg.plant_entity, st.get("state"))
+            self._said_hello = True
         if self.failures:
             log.info("plant: Home Assistant reachable again")
         self.failures = 0
