@@ -4,8 +4,9 @@
 What the Tuneshine shows, highest priority first:
   1. Music artwork (Apple Music etc., sent by the Tuneshine server)
   2. The busy animation, while the work calendar has a meeting right now
-  3. Custom idle images/animations, rotating (built-in + a folder of yours)
-  4. The Tuneshine's own idle screen
+  3. A plant reminder, while a Home Assistant plant needs water
+  4. Custom idle images/animations, rotating (built-in + a folder of yours)
+  5. The Tuneshine's own idle screen
 
 The busy animation is sent as a normal (non-idle) image so it shows even
 when the Tuneshine's clock is on. Normal images also cover music artwork, so
@@ -57,6 +58,15 @@ def _env(name: str, default: str | None = None) -> str | None:
     return value if value not in (None, "") else default
 
 
+def _secret(name: str) -> str | None:
+    """NAME, or the contents of the file named by NAME_FILE (tinysecret)."""
+    value = _env(name)
+    path = _env(name + "_FILE")
+    if not value and path:
+        value = Path(path).read_text().strip() or None
+    return value
+
+
 @dataclass
 class Config:
     tuneshine_url: str
@@ -70,13 +80,16 @@ class Config:
     include_all_day: bool
     idle_dirs: list[Path] = field(default_factory=list)
     rotate_minutes: float = 10
+    hass_url: str | None = None
+    hass_token: str | None = None
+    plant_entity: str | None = None
+    plant_poll_seconds: float = 60
+    plant_happy_seconds: float = 180
+    plant_dir: Path = Path(__file__).resolve().parent / "assets" / "plant"
 
     @classmethod
     def from_env(cls) -> "Config":
-        url = _env("CALENDAR_URL")
-        url_file = _env("CALENDAR_URL_FILE")
-        if not url and url_file:
-            url = Path(url_file).read_text().strip()
+        url = _secret("CALENDAR_URL")
         tuneshine = _env("TUNESHINE_URL")
         if not tuneshine:
             sys.exit("TUNESHINE_URL is required, e.g. http://192.168.4.24")
@@ -102,6 +115,11 @@ class Config:
             max_event_hours=float(_env("MAX_EVENT_HOURS", "8")),
             merge_gap_seconds=float(_env("MERGE_GAP_SECONDS", "60")),
             include_all_day=_env("INCLUDE_ALL_DAY", "false").lower() in ("1", "true", "yes"),
+            hass_url=_secret("HASS_URL"),
+            hass_token=_secret("HASS_TOKEN"),
+            plant_entity=_env("PLANT_ENTITY"),
+            plant_poll_seconds=float(_env("PLANT_POLL_SECONDS", "60")),
+            plant_happy_seconds=float(_env("PLANT_HAPPY_SECONDS", "180")),
         )
 
 
@@ -110,11 +128,14 @@ class Config:
 
 
 def _http(method: str, url: str, body: bytes | None = None,
-          content_type: str | None = None, timeout: float = 10) -> bytes:
+          content_type: str | None = None, timeout: float = 10,
+          headers: dict[str, str] | None = None) -> bytes:
     req = request.Request(url, data=body, method=method)
     if content_type:
         req.add_header("Content-Type", content_type)
     req.add_header("User-Agent", "tuneshine-agent/1.0")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
     with request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
@@ -385,6 +406,78 @@ class Calendar:
 
 
 # --------------------------------------------------------------------------
+# Plant (Home Assistant)
+
+
+class PlantWatch:
+    """Watches a Home Assistant plant entity and picks a plant scene.
+
+    Thirsty (state "problem" with "moisture low"): a wilted plant whose
+    meter shows how dry it is. Right after it is watered: a short happy
+    scene. Other problems (battery, temperature) are left to Home Assistant.
+    """
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.enabled = bool(cfg.hass_url and cfg.hass_token and cfg.plant_entity)
+        base = cfg.hass_url or ""
+        self.base = (base if "://" in base else "http://" + base).rstrip("/")
+        self.next_poll = 0.0
+        self.thirsty = False
+        self.moisture: float | None = None
+        self.happy_until = 0.0
+        self.failures = 0
+        self.images: dict[str, bytes] = {}
+
+    def refresh_if_due(self) -> None:
+        if not self.enabled or time.monotonic() < self.next_poll:
+            return
+        self.next_poll = time.monotonic() + self.cfg.plant_poll_seconds
+        try:
+            raw = _http("GET", f"{self.base}/api/states/{self.cfg.plant_entity}", timeout=10,
+                        headers={"Authorization": f"Bearer {self.cfg.hass_token}"})
+            st = json.loads(raw)
+        except Exception as exc:  # never log the URL or token
+            self.failures += 1
+            if self.failures in (1, 10) or self.failures % 60 == 0:
+                log.warning("plant: Home Assistant check failed (%s), attempt %d",
+                            type(exc).__name__, self.failures)
+            return
+        if self.failures:
+            log.info("plant: Home Assistant reachable again")
+        self.failures = 0
+        attrs = st.get("attributes") or {}
+        try:
+            self.moisture = float(attrs.get("moisture"))
+        except (TypeError, ValueError):
+            self.moisture = None
+        thirsty = (st.get("state") == "problem"
+                   and "moisture low" in str(attrs.get("problem", "")).lower())
+        if thirsty and not self.thirsty:
+            log.info("plant: %s is thirsty (moisture %s%%)", self.cfg.plant_entity,
+                     "?" if self.moisture is None else f"{self.moisture:g}")
+        elif self.thirsty and not thirsty:
+            log.info("plant: %s was watered", self.cfg.plant_entity)
+            self.happy_until = time.monotonic() + self.cfg.plant_happy_seconds
+        self.thirsty = thirsty
+
+    def _image(self, name: str) -> bytes:
+        if name not in self.images:
+            self.images[name] = (self.cfg.plant_dir / f"{name}.webp").read_bytes()
+        return self.images[name]
+
+    def scene(self) -> tuple[str, bytes] | None:
+        if not self.enabled:
+            return None
+        if self.thirsty:
+            level = 0 if self.moisture is None else max(0, min(3, int(self.moisture // 5)))
+            return f"plant-thirsty-{level}", self._image(f"thirsty-{level}")
+        if time.monotonic() < self.happy_until:
+            return "plant-happy", self._image("happy")
+        return None
+
+
+# --------------------------------------------------------------------------
 # Main loop
 
 
@@ -395,6 +488,7 @@ class Agent:
         self.calendar = Calendar(cfg)
         self.image = cfg.busy_image.read_bytes()
         self.library = IdleLibrary(cfg.idle_dirs)
+        self.plant = PlantWatch(cfg)
         self.idle_name: str | None = None      # idle image currently chosen
         self.idle_data: bytes | None = None
         self.next_rotate = 0.0                 # time.monotonic() deadline
@@ -416,6 +510,7 @@ class Agent:
     def tick(self) -> None:
         now = utcnow()
         self.calendar.refresh_if_due(now)
+        self.plant.refresh_if_due()
         until = busy_until(self.calendar.intervals, now)
 
         st = self.device.state()
@@ -450,7 +545,17 @@ class Agent:
             self.status("music playing; artwork wins" + (" (meeting on)" if until else ""))
             return
 
-        # 3) Idle art, rotating every ROTATE_MINUTES.
+        # 3) Plant reminder: Dumbo needs water (or was just watered).
+        scene = self.plant.scene()
+        if scene:
+            name, data = scene
+            if item != IDLE_PREFIX + name:
+                self.device.show_idle(data, name)
+                log.info("showing %s", name)
+            self.status(f"free, plant scene: {name}")
+            return
+
+        # 4) Idle art, rotating every ROTATE_MINUTES.
         if self.idle_name is None or time.monotonic() >= self.next_rotate:
             self.pick_idle()
         if self.idle_name is None:

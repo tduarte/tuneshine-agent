@@ -14,6 +14,9 @@ services:
       TZ: "America/Los_Angeles"
       IMAGES_DIR: "/images"
       ROTATE_MINUTES: "10"
+      HASS_URL_FILE: "/secrets/HASS_URL"
+      HASS_TOKEN_FILE: "/secrets/HASS_TOKEN"
+      PLANT_ENTITY: "plant.dumbo"
     volumes:
       - /mnt/SSDs/Applications/secrets:/secrets:ro  # tinysecret's folder
       - /mnt/SSDs/Applications/tuneshine-agent/images:/images:ro  # your idle images

@@ -2,6 +2,7 @@
 
 Run: python -m unittest test_agent.py
 """
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -170,6 +171,68 @@ class ImageTests(unittest.TestCase):
         Image.new("RGB", (64, 64)).save(self.dir / "ok.png")
         lib = agent.IdleLibrary([self.dir])
         self.assertEqual({lib.next()[0] for _ in range(3)}, {"ok"})
+
+
+class PlantTests(unittest.TestCase):
+    def setUp(self):
+        self.reply = {}
+        self.calls = []
+        self._orig = agent._http
+
+        def fake_http(method, url, body=None, content_type=None, timeout=10, headers=None):
+            self.calls.append((url, headers))
+            return json.dumps(self.reply).encode()
+        agent._http = fake_http
+        self.watch = agent.PlantWatch(cfg(hass_url="ha.local:8123", hass_token="tok",
+                                          plant_entity="plant.dumbo", plant_poll_seconds=0,
+                                          plant_happy_seconds=60))
+
+    def tearDown(self):
+        agent._http = self._orig
+
+    def set(self, state, problem="none", moisture=42):
+        self.reply = {"state": state, "attributes": {"problem": problem, "moisture": moisture}}
+        self.watch.refresh_if_due()
+
+    def test_request(self):
+        self.set("ok")
+        url, headers = self.calls[0]
+        self.assertEqual(url, "http://ha.local:8123/api/states/plant.dumbo")
+        self.assertEqual(headers, {"Authorization": "Bearer tok"})
+
+    def test_ok_shows_nothing(self):
+        self.set("ok")
+        self.assertIsNone(self.watch.scene())
+
+    def test_thirsty_level_follows_moisture(self):
+        for moisture, level in ((2, 0), (7, 1), (12, 2), (18, 3), (35, 3), (None, 0)):
+            self.set("problem", "moisture low", moisture)
+            name, data = self.watch.scene()
+            self.assertEqual(name, f"plant-thirsty-{level}")
+            self.assertTrue(data.startswith(b"RIFF"))
+
+    def test_other_problems_ignored(self):
+        self.set("problem", "battery low")
+        self.assertIsNone(self.watch.scene())
+
+    def test_watered_then_happy_then_nothing(self):
+        self.set("problem", "moisture low, battery low", 9)
+        self.assertEqual(self.watch.scene()[0], "plant-thirsty-1")
+        self.set("ok", moisture=40)
+        self.assertEqual(self.watch.scene()[0], "plant-happy")
+        self.watch.happy_until = 0
+        self.assertIsNone(self.watch.scene())
+
+    def test_failure_keeps_last_state(self):
+        self.set("problem", "moisture low", 3)
+        agent._http = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+        self.watch.refresh_if_due()
+        self.assertEqual(self.watch.scene()[0], "plant-thirsty-0")
+
+    def test_disabled_without_token(self):
+        watch = agent.PlantWatch(cfg(hass_url="ha.local:8123", plant_entity="plant.dumbo"))
+        watch.refresh_if_due()
+        self.assertIsNone(watch.scene())
 
 
 if __name__ == "__main__":

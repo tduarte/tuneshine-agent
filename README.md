@@ -6,8 +6,9 @@ What the Tuneshine shows, from highest priority to lowest:
 
 1. **Music artwork** (Apple Music etc.)
 2. **The busy animation**, while the work calendar has a meeting
-3. **Idle art**, rotating: the built-in animations in `assets/idle/` plus anything in `IMAGES_DIR`
-4. **The Tuneshine's own idle screen**
+3. **A plant reminder**, while a Home Assistant plant needs water (see below)
+4. **Idle art**, rotating: the built-in animations in `assets/idle/` plus anything in `IMAGES_DIR`
+5. **The Tuneshine's own idle screen**
 
 ## Idle art
 
@@ -27,6 +28,15 @@ What the Tuneshine shows, from highest priority to lowest:
 - Idle art is sent with `idle: true, overridable: true`. The Tuneshine puts music on top of it by itself and restores it afterwards.
 - **Turn the Tuneshine clock off** in the Tuneshine app: the clock is drawn over idle images. If the clock is on, the agent logs a warning.
 - Idle art shows at the Tuneshine's idle brightness.
+
+## Plant reminder
+
+- Set `PLANT_ENTITY` (e.g. `plant.dumbo`) plus the Home Assistant URL and a long-lived access token, and the agent checks the plant every minute.
+- When the plant's state is `problem` and its problem includes `moisture low`, the Tuneshine shows a wilting plant. The meter on the left shows the soil moisture (empty below 5%, then one segment per 5%).
+- When the problem clears, a short "watered" scene plays (drops fall, leaves perk up) for `PLANT_HAPPY_SECONDS`, then idle art returns.
+- Other plant problems (battery, temperature, light) don't change the display; leave those to Home Assistant notifications.
+- The scenes are idle images, so music still wins over them. The busy light wins too.
+- `tools/make_plant_animations.py` regenerates them.
 
 ## How it works
 
@@ -56,14 +66,19 @@ Idle images (`idle: true`) would be simpler, but the Tuneshine draws its clock o
 | `IMAGES_DIR` | | Folder(s) of your own idle images, `:`-separated |
 | `INCLUDE_BUILTIN_IDLE` | `true` | Include the built-in idle scenes |
 | `ROTATE_MINUTES` | `10` | How long each idle image stays up |
+| `HASS_URL_FILE` | | File with the Home Assistant address, e.g. `192.168.1.10:8123` or `https://ha.example.com` |
+| `HASS_TOKEN_FILE` | | File with a Home Assistant long-lived access token |
+| `PLANT_ENTITY` | | Plant entity to watch, e.g. `plant.dumbo`. Off when empty |
+| `PLANT_POLL_SECONDS` | `60` | How often to check the plant |
+| `PLANT_HAPPY_SECONDS` | `180` | How long the "watered" scene stays up |
 | `FAKE_MEETING` | | Testing: `START:DURATION` in seconds from now, e.g. `10:40` |
 | `LOG_LEVEL` | `INFO` | |
 
-The logs only show counts and times. They never include the calendar URL or meeting titles.
+The logs only show counts and times. They never include the calendar URL, meeting titles, or the Home Assistant address or token. `HASS_URL` and `HASS_TOKEN` also work as plain variables, but the files are better.
 
 ## Deploy on TrueNAS
 
-1. In tinysecret, add a secret named `WORK_CALENDAR_ICS_URL` with the calendar's ICS URL.
+1. In tinysecret, add a secret named `WORK_CALENDAR_ICS_URL` with the calendar's ICS URL. For the plant reminder, also add `HASS_URL` and `HASS_TOKEN`.
 2. In your router, reserve the Tuneshine's IP address.
 3. **Apps → Discover Apps → ⋮ → Install via YAML**. Name it `tuneshine-agent` and paste in [`compose.yaml`](compose.yaml).
 4. Check the app logs for a line like `calendar: 6 busy blocks in the next 2 days, next Tue 09:00`.
