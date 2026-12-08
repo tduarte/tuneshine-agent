@@ -6,6 +6,13 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0c10">
 <title>Tuneshine</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tuneshine">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root {
     --bg: #0b0c10; --card: #15161d; --card-2: #1c1e27; --line: #2a2d3a;
@@ -68,7 +75,10 @@
   .stat { padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; }
   .stat .icon { font-size: 20px; line-height: 1; margin-top: 2px; }
   .stat b { display: block; font-size: 14px; }
-  .stat span { color: var(--muted); font-size: 13px; }
+  .stat span { color: var(--muted); font-size: 13px; display: block; }
+  .stat-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .stat-actions:empty { display: none; }
+  .stat-actions button { min-height: 32px; padding: 5px 12px; font-size: 13px; }
 
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 28px 0 12px; }
   .bar h2 { margin: 0; }
@@ -114,6 +124,9 @@
   .field { display: grid; gap: 6px; margin-top: 14px; }
   .field input { font: inherit; color: var(--text); background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
   .inline { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+  .field input[type=range] { padding: 0; accent-color: var(--accent); background: none; border: 0; }
+  .field label .meta { font-weight: 400; margin-left: 6px; }
+  #upload-img.busy { opacity: .4; transition: opacity .2s; }
 
   .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; opacity: 0; transition: .2s; pointer-events: none; max-width: calc(100vw - 32px); }
   .toast.show { opacity: 1; transform: translateX(-50%); }
@@ -140,7 +153,7 @@
   </section>
 
   <div class="status">
-    <div class="card stat"><div class="icon" aria-hidden="true">📅</div><div><b id="cal-title">Calendar</b><span id="cal-detail">…</span></div></div>
+    <div class="card stat"><div class="icon" aria-hidden="true">📅</div><div><b id="cal-title">Calendar</b><span id="cal-detail">…</span><div class="stat-actions" id="cal-actions"></div></div></div>
     <div class="card stat"><div class="icon" aria-hidden="true">🪴</div><div><b id="plant-title">Dumbo</b><span id="plant-detail">…</span></div></div>
   </div>
 
@@ -187,7 +200,7 @@
   <p class="warn" id="clock-warn" hidden>The Tuneshine clock is on and covers idle art. Turn it off in the Tuneshine app.</p>
 </main>
 
-<input type="file" id="file" accept="image/*" class="sr" tabindex="-1">
+<input type="file" id="file" accept="image/*,video/*" class="sr" tabindex="-1">
 
 <dialog id="item-dlg" aria-labelledby="item-title">
   <button class="close" data-close aria-label="Close">✕</button>
@@ -206,6 +219,20 @@
   <div class="led dots"><img id="upload-img" alt="Preview of your image on the Tuneshine"></div>
   <h3 id="upload-title" style="text-transform:none">How it will look</h3>
   <p class="meta" id="upload-meta"></p>
+  <div id="trim" hidden>
+    <div class="field">
+      <label for="trim-start">Start at <span id="trim-start-val" class="meta">0 s</span></label>
+      <input type="range" id="trim-start" min="0" max="0" step="0.5" value="0">
+    </div>
+    <div class="field">
+      <label for="trim-len">Length</label>
+      <select id="trim-len">
+        <option value="3">3 seconds</option><option value="5">5 seconds</option>
+        <option value="10" selected>10 seconds</option><option value="15">15 seconds</option>
+        <option value="20">20 seconds</option>
+      </select>
+    </div>
+  </div>
   <div class="field">
     <label for="upload-name">Name</label>
     <input id="upload-name" maxlength="40" autocomplete="off">
@@ -258,6 +285,14 @@ const mmss = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600
   : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`;
 const mediaUrl = (id, special) => special ? `/media/special/${enc(id)}` : `/media/${enc(id)}`;
 
+// Rebuild a button row only when its buttons change, so a tap isn't lost mid-redraw.
+function setActions(el, buttons) {
+  const sig = buttons.map(b => b.textContent).join("|");
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.replaceChildren(...buttons);
+}
+
 function button(label, onClick, cls = "") {
   const b = document.createElement("button");
   b.textContent = label; if (cls) b.className = cls;
@@ -296,7 +331,7 @@ function renderNow() {
   $("#now-kind").textContent = kind;
   $("#now-title").textContent = title;
   $("#now-detail").textContent = detail;
-  $("#now-actions").replaceChildren(...actions);
+  setActions($("#now-actions"), actions);
 
   if (s.image_key !== nowKey) {
     nowKey = s.image_key;
@@ -318,6 +353,17 @@ function renderStatus() {
   else if (c.in_meeting) { $("#cal-title").textContent = "In a meeting"; $("#cal-detail").textContent = `Until ${time(c.end)}`; }
   else if (c.start) { $("#cal-title").textContent = "Next meeting"; $("#cal-detail").textContent = `${day(c.start)}, ${time(c.start)} – ${time(c.end)}`; }
   else { $("#cal-title").textContent = "No meetings"; $("#cal-detail").textContent = "Nothing in the next 2 days"; }
+  const calActs = [];
+  if (c.enabled && c.skipped_until) {
+    const toEnd = c.end && new Date(c.skipped_until) >= new Date(c.end);
+    $("#cal-detail").textContent += toEnd ? " · busy light off for this one"
+                                          : ` · busy light off until ${time(c.skipped_until)}`;
+    calActs.push(button("Undo", () => act("/api/meeting/unskip", {}, "Busy light back on")));
+  } else if (c.enabled && c.start) {
+    calActs.push(button(c.in_meeting ? "Skip this meeting" : "Skip it",
+      () => act("/api/meeting/skip", {}, c.in_meeting ? "Busy light off until your next meeting" : "Next meeting skipped")));
+  }
+  setActions($("#cal-actions"), calActs);
 
   const p = s.plant;
   const moist = p.moisture == null ? "" : ` · ${Math.round(p.moisture)}% moisture`;
@@ -432,31 +478,76 @@ document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () =
 
 // ---- upload ----------------------------------------------------------------
 
+function describeUpload(j) {
+  return j.frames > 1 ? `Animated · ${j.seconds} s loop · ${j.kb} kB`
+                      : `Still image · ${j.kb} kB`;
+}
+
 $("#file").addEventListener("change", async (e) => {
   const f = e.target.files[0]; e.target.value = "";
   if (!f) return;
-  toast("Preparing preview…");
+  const isVideo = f.type.startsWith("video/");
+  toast(isVideo ? "Uploading and converting the video…" : "Preparing preview…");
   try {
-    const r = await fetch("/api/upload", { method: "POST", headers: { "X-Filename": enc(f.name) }, body: f });
+    const r = await fetch("/api/upload", {
+      method: "POST", body: f,
+      headers: { "X-Filename": enc(f.name), "Content-Type": f.type || "application/octet-stream" },
+    });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.statusText);
-    staged = j;
+    staged = j; staged.version = 0;
     $("#toast").className = "toast";
     $("#upload-img").src = `/api/staged/${j.token}.webp`;
     $("#upload-name").value = j.name;
-    $("#upload-meta").textContent = j.frames > 1 ? `Animated · ${j.frames} frames · ${j.seconds} s loop · ${j.kb} kB`
-                                                 : `Still image · ${j.kb} kB`;
+    $("#upload-meta").textContent = describeUpload(j);
+    $("#trim").hidden = !j.video;
+    if (j.video) {
+      const dur = j.duration || j.clip;
+      const len = $("#trim-len");
+      [...len.options].forEach(o => o.disabled = Number(o.value) > Math.max(dur, 3) + 0.01);
+      len.value = String([20, 15, 10, 5, 3].find(v => v <= Math.max(j.clip, 3) + 0.01) || 3);
+      const st = $("#trim-start");
+      st.max = String(Math.max(0, Math.floor((dur - Number(len.value)) * 2) / 2));
+      st.value = "0"; st.disabled = Number(st.max) === 0;
+      $("#trim-start-val").textContent = "0 s";
+    }
     $("#upload-dlg").showModal();
   } catch (err) { toast(err.message, true); }
 });
 
+let trimTimer = null;
+async function retrim() {
+  if (!staged || !staged.video) return;
+  const dur = staged.duration || staged.clip, len = Number($("#trim-len").value);
+  const st = $("#trim-start");
+  st.max = String(Math.max(0, Math.floor((dur - len) * 2) / 2));
+  st.disabled = Number(st.max) === 0;
+  if (Number(st.value) > Number(st.max)) st.value = st.max;
+  $("#upload-img").classList.add("busy");
+  try {
+    const j = await api(`/api/staged/${staged.token}/trim`, { start: Number(st.value), seconds: len });
+    staged.version += 1;
+    $("#upload-img").src = `/api/staged/${staged.token}.webp?v=${staged.version}`;
+    $("#upload-meta").textContent = describeUpload(j);
+  } catch (e) { toast(e.message, true); }
+  $("#upload-img").classList.remove("busy");
+}
+$("#trim-start").addEventListener("input", (e) => $("#trim-start-val").textContent = `${e.target.value} s`);
+$("#trim-start").addEventListener("change", () => { clearTimeout(trimTimer); trimTimer = setTimeout(retrim, 150); });
+$("#trim-len").addEventListener("change", retrim);
+$("#upload-dlg").addEventListener("close", () => {
+  if (staged) { api(`/api/staged/${staged.token}/discard`, {}).catch(() => {}); staged = null; }
+});
+
 async function saveUpload(play) {
   if (!staged) return;
+  const token = staged.token;
+  staged = null;                      // so closing the dialog doesn't discard it
   $("#upload-dlg").close();
   try {
-    await api(`/api/staged/${staged.token}/save`, { name: $("#upload-name").value, play });
+    await api(`/api/staged/${token}/save`, { name: $("#upload-name").value, play });
     toast(play ? "Added and playing" : "Added to the rotation");
-    staged = null; await loadLibrary(); refresh();
+    await loadLibrary(); refresh();
   } catch (e) { toast(e.message, true); }
 }
 $("#upload-play").addEventListener("click", () => saveUpload(true));

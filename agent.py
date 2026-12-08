@@ -29,7 +29,10 @@ import json
 import logging
 import os
 import random
+import re
+import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -47,7 +50,10 @@ IDLE_PREFIX = PREFIX + "idle:"
 MAX_EXPIRY = timedelta(days=7)  # device limit for expiresIn / expiresAt
 MAX_UPLOAD = 768 * 1024         # device limit for uploaded WebP
 PANEL = 64
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"} | VIDEO_SUFFIXES
+VIDEO_SECONDS = 10   # default clip length for videos
+VIDEO_FPS = 12       # frames per second sampled from videos
 
 
 # --------------------------------------------------------------------------
@@ -198,15 +204,50 @@ class Tuneshine:
 # Idle images
 
 
+def _enhance(img):
+    """Photos and video lose edge contrast when shrunk this far; win some back."""
+    from PIL import ImageEnhance, ImageFilter
+    img = img.filter(ImageFilter.UnsharpMask(radius=0.8, percent=90, threshold=2))
+    img = ImageEnhance.Contrast(img).enhance(1.08)
+    return ImageEnhance.Color(img).enhance(1.15)
+
+
+def _encode_panel(frames, durations, label: str) -> bytes:
+    """Encode 64x64 frames as a WebP under the Tuneshine's 768 kB limit."""
+    def encode(frs, durs, lossless, quality=90):
+        buf = io.BytesIO()
+        opts = dict(format="WEBP", method=6, lossless=lossless, quality=100 if lossless else quality)
+        if len(frs) == 1:
+            frs[0].save(buf, **opts)
+        else:
+            frs[0].save(buf, save_all=True, append_images=frs[1:], duration=durs, loop=0, **opts)
+        return buf.getvalue()
+
+    # Lossless keeps every LED exact; fall back to lossy, then fewer frames.
+    out = encode(frames, durations, lossless=True)
+    if len(out) > MAX_UPLOAD:
+        out = encode(frames, durations, lossless=False)
+    while len(out) > MAX_UPLOAD and len(frames) > 1:
+        durations = [a + b for a, b in zip(durations[::2], durations[1::2] + [0])]
+        frames = frames[::2]
+        out = encode(frames, durations, lossless=False, quality=80)
+    if len(out) > MAX_UPLOAD:
+        raise ValueError(f"{label} is still over 768 kB after shrinking")
+    return out
+
+
 def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
-    """Convert any image or animation to a 64x64 WebP the Tuneshine accepts.
+    """Convert any image, animation or video to a 64x64 WebP the Tuneshine accepts.
 
     Centre-crops to a square, scales to 64x64 (nearest-neighbour for small
     pixel art, Lanczos otherwise), keeps animation frames and timing, and
-    flattens transparency onto black (black LEDs are off).
+    flattens transparency onto black (black LEDs are off). Videos use their
+    first VIDEO_SECONDS seconds.
     """
-    from PIL import Image, ImageEnhance, ImageFilter, ImageSequence
+    from PIL import Image, ImageSequence
 
+    if isinstance(path, Path) and path.suffix.lower() in VIDEO_SUFFIXES:
+        return video_to_webp(path)
     if isinstance(path, (bytes, bytearray)):
         data, label = bytes(path), name
     else:
@@ -234,33 +275,58 @@ def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
             sq = sq.resize((PANEL, PANEL), Image.NEAREST if pixel_art else Image.LANCZOS)
             bg = Image.new("RGB", (PANEL, PANEL), (0, 0, 0))
             bg.paste(sq, mask=sq.split()[3])
-            if not pixel_art:
-                # Photos lose edge contrast when shrunk this far; win some back.
-                bg = bg.filter(ImageFilter.UnsharpMask(radius=0.8, percent=90, threshold=2))
-                bg = ImageEnhance.Contrast(bg).enhance(1.08)
-                bg = ImageEnhance.Color(bg).enhance(1.15)
-            frames.append(bg)
+            frames.append(bg if pixel_art else _enhance(bg))
+    return _encode_panel(frames, durations, label)
 
-    def encode(frs, durs, lossless, quality=90):
-        buf = io.BytesIO()
-        opts = dict(format="WEBP", method=6, lossless=lossless, quality=100 if lossless else quality)
-        if len(frs) == 1:
-            frs[0].save(buf, **opts)
-        else:
-            frs[0].save(buf, save_all=True, append_images=frs[1:], duration=durs, loop=0, **opts)
-        return buf.getvalue()
 
-    # Lossless keeps every LED exact; fall back to lossy, then fewer frames.
-    out = encode(frames, durations, lossless=True)
-    if len(out) > MAX_UPLOAD:
-        out = encode(frames, durations, lossless=False)
-    while len(out) > MAX_UPLOAD and len(frames) > 1:
-        durations = [a + b for a, b in zip(durations[::2], durations[1::2] + [0])]
-        frames = frames[::2]
-        out = encode(frames, durations, lossless=False, quality=80)
-    if len(out) > MAX_UPLOAD:
-        raise ValueError(f"{label} is still over 768 kB after shrinking")
-    return out
+# --------------------------------------------------------------------------
+# Video (needs ffmpeg)
+
+
+def _ffmpeg() -> str:
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        raise RuntimeError("ffmpeg is not installed, so videos can't be converted")
+    return exe
+
+
+def video_duration(path: Path) -> float | None:
+    """Length of a video in seconds, read from ffmpeg's report."""
+    proc = subprocess.run([_ffmpeg(), "-hide_banner", "-i", str(path)],
+                          capture_output=True, text=True, timeout=30)
+    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
+    if not m:
+        if "Invalid data" in proc.stderr or "Stream" not in proc.stderr:
+            raise ValueError("not a video ffmpeg can read")
+        return None
+    h, mnt, sec = m.groups()
+    return int(h) * 3600 + int(mnt) * 60 + float(sec)
+
+
+def video_to_webp(path: Path, start: float = 0.0, seconds: float | None = None,
+                  fps: int | None = None) -> bytes:
+    """A short clip of a video as a 64x64 animated WebP.
+
+    ffmpeg applies the phone's rotation, samples `fps` frames a second,
+    centre-crops to a square and scales to 64x64; then the same sharpening
+    as photos.
+    """
+    from PIL import Image
+    seconds = VIDEO_SECONDS if seconds is None else seconds
+    fps = fps or VIDEO_FPS
+    cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
+           "-ss", f"{max(0.0, start):.2f}", "-t", f"{max(0.5, seconds):.2f}", "-i", str(path),
+           "-an", "-sn", "-vf",
+           f"fps={fps},crop='min(iw,ih)':'min(iw,ih)',scale={PANEL}:{PANEL}:flags=lanczos",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    proc = subprocess.run(cmd, capture_output=True, timeout=180)
+    size = PANEL * PANEL * 3
+    raw = proc.stdout
+    if proc.returncode != 0 or len(raw) < size:
+        raise ValueError("couldn't read that video")
+    frames = [_enhance(Image.frombytes("RGB", (PANEL, PANEL), raw[i:i + size]))
+              for i in range(0, len(raw) - size + 1, size)]
+    return _encode_panel(frames, [round(1000 / fps)] * len(frames), path.name)
 
 
 class IdleLibrary:
@@ -361,6 +427,12 @@ def _all_day_to_utc(value: date) -> datetime:
 
 
 def busy_intervals_from_ics(ics: bytes, cfg: Config, now: datetime) -> list[tuple[datetime, datetime]]:
+    """Busy blocks, with back-to-back meetings merged."""
+    return merge(busy_events_from_ics(ics, cfg, now), timedelta(seconds=cfg.merge_gap_seconds))
+
+
+def busy_events_from_ics(ics: bytes, cfg: Config, now: datetime) -> list[tuple[datetime, datetime]]:
+    """Each busy event on its own (not merged)."""
     import icalendar
     import recurring_ical_events
 
@@ -393,7 +465,7 @@ def busy_intervals_from_ics(ics: bytes, cfg: Config, now: datetime) -> list[tupl
         if isinstance(start_raw, datetime) and (end - start) > timedelta(hours=cfg.max_event_hours):
             continue  # long timed blocks (e.g. "OOO 9-6") are not meetings
         out.append((start, end))
-    return merge(out, timedelta(seconds=cfg.merge_gap_seconds))
+    return sorted(out)
 
 
 def merge(intervals, gap: timedelta):
@@ -417,12 +489,14 @@ class Calendar:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.intervals: list[tuple[datetime, datetime]] = []
+        self.starts: list[datetime] = []       # start of every busy event (unmerged)
         self.next_refresh = utcnow()
         if cfg.fake_meeting:
             # "START:DURATION" in seconds from now, e.g. "10:40"
             offset, duration = (float(x) for x in cfg.fake_meeting.split(":"))
             start = utcnow() + timedelta(seconds=offset)
             self.intervals = [(start, start + timedelta(seconds=duration))]
+            self.starts = [start]
             log.info("FAKE_MEETING: busy %s -> %s (UTC)", start.strftime("%H:%M:%S"),
                      (start + timedelta(seconds=duration)).strftime("%H:%M:%S"))
 
@@ -431,7 +505,9 @@ class Calendar:
             return
         try:
             ics = _http("GET", self.cfg.calendar_url, timeout=20)
-            self.intervals = busy_intervals_from_ics(ics, self.cfg, now)
+            events = busy_events_from_ics(ics, self.cfg, now)
+            self.intervals = merge(events, timedelta(seconds=self.cfg.merge_gap_seconds))
+            self.starts = sorted({start for start, _ in events})
             self.next_refresh = now + timedelta(seconds=self.cfg.calendar_refresh_seconds)
             upcoming = [i for i in self.intervals if i[1] > now]
             summary = f"calendar: {len(upcoming)} busy blocks in the next 2 days"
@@ -611,6 +687,7 @@ class Agent:
         self.pinned = False
         self.preview: tuple[str, str, bytes, float] | None = None  # id, title, data, until
         self.posted_until: datetime | None = None
+        self.busy_skip: tuple[datetime, datetime] | None = None   # busy light off from, until
         self.sent: dict[str, bytes] = {}       # itemId -> image we last posted
         self.showing: dict = {"kind": "starting"}
         self.state: dict = {}                  # last /state from the Tuneshine
@@ -662,6 +739,10 @@ class Agent:
         if self.settings.plant_enabled:
             self.plant.refresh_if_due()
         until = busy_until(self.calendar.intervals, now) if self.settings.busy_enabled else None
+        if self.busy_skip and now >= self.busy_skip[1]:
+            self.busy_skip = None
+        if until and self.busy_skip and self.busy_skip[0] <= now:
+            until = None  # skipped from the web app
 
         try:
             st = self.device.state()
@@ -795,6 +876,31 @@ class Agent:
             self.preview = (scene_id, title, data, time.monotonic() + seconds)
         self.wake.set()
 
+    def skip_meeting(self) -> datetime:
+        """Busy light off until the next meeting starts.
+
+        In a meeting: from now until the next event starts (or this busy
+        block ends). Before a meeting: the same for the next meeting.
+        Returns when the busy light may show again.
+        """
+        with self.lock:
+            now = utcnow()
+            block = next(((s, e) for s, e in self.calendar.intervals if e > now), None)
+            if block is None:
+                raise KeyError("no meeting to skip")
+            frm = max(now, block[0])
+            nxt = next((s for s in self.calendar.starts if s > frm), None)
+            until = min(nxt, block[1]) if nxt else block[1]
+            self.busy_skip = (frm, until)
+            log.info("busy light skipped until %s", until.astimezone().strftime("%H:%M"))
+        self.wake.set()
+        return until
+
+    def unskip_meeting(self) -> None:
+        with self.lock:
+            self.busy_skip = None
+        self.wake.set()
+
     def stop_preview(self) -> None:
         with self.lock:
             self.preview = None
@@ -837,6 +943,9 @@ class Agent:
             s, e = upcoming[0]
             cal["in_meeting"] = s <= now
             cal["start"], cal["end"] = s.isoformat(), e.isoformat()
+        if self.busy_skip:
+            cal["skipped_from"] = self.busy_skip[0].isoformat()
+            cal["skipped_until"] = self.busy_skip[1].isoformat()
         p = self.plant
         brightness = (st.get("config") or {}).get("brightness") or {}
         return {

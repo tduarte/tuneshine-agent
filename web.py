@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import secrets
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,7 +24,14 @@ import agent as core
 log = logging.getLogger("tuneshine-agent.web")
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-MAX_UPLOAD_BYTES = 40 * 1024 * 1024
+STATIC = {  # files served as-is from web/
+    "/favicon.png": "image/png", "/icon-180.png": "image/png", "/apple-touch-icon.png": "image/png",
+    "/icon-192.png": "image/png", "/icon-512.png": "image/png",
+    "/manifest.webmanifest": "application/manifest+json",
+}
+MAX_UPLOAD_BYTES = 40 * 1024 * 1024      # images
+MAX_VIDEO_BYTES = 1024 * 1024 * 1024     # videos are streamed to disk
+MAX_CLIP_SECONDS = 20
 STAGED_TTL = 3600
 
 
@@ -40,6 +48,7 @@ def describe_webp(data: bytes) -> dict:
         if frames > 1:
             for i in range(frames):
                 im.seek(i)
+                im.load()  # the frame's duration is only known once it's decoded
                 total += im.info.get("duration", 100) or 100
     return {"frames": frames, "seconds": round(total / 1000, 1), "kb": round(len(data) / 1024, 1)}
 
@@ -49,17 +58,37 @@ class App:
 
     def __init__(self, agent: "core.Agent"):
         self.agent = agent
-        self.staged: dict[str, tuple[float, str, bytes]] = {}   # token -> (time, name, webp)
+        # token -> {"time", "name", "data" (webp), and for videos "video" (temp
+        # file), "duration", "start", "seconds"}
+        self.staged: dict[str, dict] = {}
         self.now_cache: dict[str, bytes] = {}
         self.lock = threading.Lock()
+        base = agent.cfg.state_dir or Path(tempfile.gettempdir())
+        self.upload_tmp = base / "incoming"
+        try:
+            if self.upload_tmp.exists():  # leftovers from before a restart
+                for f in self.upload_tmp.iterdir():
+                    f.unlink(missing_ok=True)
+        except OSError:
+            pass
 
-    def stage(self, name: str, data: bytes) -> str:
+    def stage(self, name: str, data: bytes, **extra) -> str:
         token = secrets.token_urlsafe(12)
         with self.lock:
             cutoff = time.time() - STAGED_TTL
-            self.staged = {k: v for k, v in self.staged.items() if v[0] > cutoff}
-            self.staged[token] = (time.time(), name, data)
+            for k in [k for k, v in self.staged.items() if v["time"] < cutoff]:
+                self._drop(k)
+            self.staged[token] = {"time": time.time(), "name": name, "data": data, **extra}
         return token
+
+    def _drop(self, token: str) -> None:
+        entry = self.staged.pop(token, None)
+        if entry and entry.get("video"):
+            Path(entry["video"]).unlink(missing_ok=True)
+
+    def discard(self, token: str) -> None:
+        with self.lock:
+            self._drop(token)
 
     def now_image(self, key: str | None = None) -> bytes | None:
         """What the Tuneshine is showing, as a 64x64 WebP.
@@ -156,6 +185,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._send(200, (WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
+            elif path in STATIC:
+                name = "icon-180.png" if path == "/apple-touch-icon.png" else path[1:]
+                self._send(200, (WEB_DIR / name).read_bytes(), STATIC[path], "max-age=86400")
             elif path == "/api/status":
                 self._json(a.snapshot())
             elif path == "/api/library":
@@ -170,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/api/staged/") and path.endswith(".webp"):
                 token = path[len("/api/staged/"):-len(".webp")]
                 staged = self.app.staged.get(token)
-                self._webp(staged[2] if staged else None, "no-store")
+                self._webp(staged["data"] if staged else None, "no-store")
             else:
                 self._error(404, "not found")
         except (BrokenPipeError, ConnectionResetError):
@@ -208,6 +240,10 @@ class Handler(BaseHTTPRequestHandler):
             a.skip()
         elif path == "/api/try":
             a.try_scene(str(body["id"]), int(body.get("seconds") or 60))
+        elif path == "/api/meeting/skip":
+            return self._json({"ok": True, "until": a.skip_meeting().isoformat()})
+        elif path == "/api/meeting/unskip":
+            a.unskip_meeting()
         elif path == "/api/try/stop":
             a.stop_preview()
         elif path == "/api/settings":
@@ -216,6 +252,10 @@ class Handler(BaseHTTPRequestHandler):
             a.set_brightness(body.get("active"), body.get("idle"))
         elif path.startswith("/api/staged/") and path.endswith("/save"):
             return self._save_staged(path[len("/api/staged/"):-len("/save")], body)
+        elif path.startswith("/api/staged/") and path.endswith("/trim"):
+            return self._trim(path[len("/api/staged/"):-len("/trim")], body)
+        elif path.startswith("/api/staged/") and path.endswith("/discard"):
+            self.app.discard(path[len("/api/staged/"):-len("/discard")])
         elif path == "/api/delete":
             return self._delete(str(body.get("id") or ""))
         else:
@@ -228,6 +268,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "missing X-Filename header")
         if self.app.agent.library.upload_dir is None:
             return self._error(409, "no images folder is set up (IMAGES_DIR)")
+        ctype = self.headers.get("Content-Type") or ""
+        if Path(name).suffix.lower() in core.VIDEO_SUFFIXES or ctype.startswith("video/"):
+            return self._upload_video(name)
         try:
             raw = self._read_body(MAX_UPLOAD_BYTES)
         except ValueError:
@@ -237,7 +280,54 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._error(422, f"couldn't read that image ({type(exc).__name__})")
         token = self.app.stage(safe_stem(name), webp)
-        self._json({"token": token, "name": safe_stem(name), **describe_webp(webp)})
+        self._json({"token": token, "name": safe_stem(name), "video": False, **describe_webp(webp)})
+
+    def _upload_video(self, name: str) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_VIDEO_BYTES:
+            return self._error(413, "that video is over 1 GB")
+        tmp_dir = self.app.upload_tmp
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        suffix = Path(name).suffix.lower() if Path(name).suffix.lower() in core.VIDEO_SUFFIXES else ".mp4"
+        fd, tmp_name = tempfile.mkstemp(suffix=suffix, dir=tmp_dir)
+        tmp = Path(tmp_name)
+        try:
+            with open(fd, "wb") as f:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        raise ConnectionError("upload interrupted")
+                    f.write(chunk)
+                    left -= len(chunk)
+            duration = core.video_duration(tmp)
+            seconds = min(core.VIDEO_SECONDS, duration) if duration else core.VIDEO_SECONDS
+            webp = core.video_to_webp(tmp, 0, seconds)
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            msg = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
+            return self._error(422, f"couldn't read that video ({msg})")
+        token = self.app.stage(safe_stem(name), webp, video=str(tmp), duration=duration,
+                               start=0.0, seconds=seconds)
+        self._json({"token": token, "name": safe_stem(name), "video": True,
+                    "duration": duration, "start": 0.0, "clip": seconds, **describe_webp(webp)})
+
+    def _trim(self, token: str, body: dict) -> None:
+        staged = self.app.staged.get(token)
+        if not staged or not staged.get("video"):
+            return self._error(404, "that upload expired, add it again")
+        duration = staged.get("duration") or 0
+        seconds = max(1.0, min(float(body.get("seconds") or core.VIDEO_SECONDS), MAX_CLIP_SECONDS))
+        start = max(0.0, float(body.get("start") or 0))
+        if duration:
+            seconds = min(seconds, duration)
+            start = min(start, max(0.0, duration - seconds))
+        try:
+            webp = core.video_to_webp(Path(staged["video"]), start, seconds)
+        except Exception as exc:
+            return self._error(422, f"couldn't convert that part of the video ({exc})")
+        staged.update(data=webp, start=start, seconds=seconds)
+        self._json({"start": start, "clip": seconds, **describe_webp(webp)})
 
     def _save_staged(self, token: str, body: dict) -> None:
         a = self.app.agent
@@ -245,15 +335,14 @@ class Handler(BaseHTTPRequestHandler):
         if not staged:
             return self._error(404, "that upload expired, add it again")
         folder = a.library.upload_dir
-        stem = safe_stem(str(body.get("name") or staged[1]))
+        stem = safe_stem(str(body.get("name") or staged["name"]))
         target = folder / f"{stem}.webp"
         n = 2
         while target.exists():
             target = folder / f"{stem}-{n}.webp"
             n += 1
-        target.write_bytes(staged[2])
-        with self.app.lock:
-            self.app.staged.pop(token, None)
+        target.write_bytes(staged["data"])
+        self.app.discard(token)
         item_id = f"mine/{target.name}"
         log.info("added %s", item_id)
         if body.get("play"):

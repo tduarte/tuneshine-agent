@@ -273,6 +273,28 @@ class PlantTests(unittest.TestCase):
 
 
 
+class VideoTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("shutil").which("ffmpeg"), "ffmpeg not installed")
+    def test_video_becomes_a_short_square_clip(self):
+        import io
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            clip = Path(d) / "clip.mp4"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc2=size=320x180:rate=30:duration=4", "-pix_fmt", "yuv420p",
+                            str(clip)], check=True)
+            self.assertAlmostEqual(agent.video_duration(clip), 4.0, places=1)
+            im = Image.open(io.BytesIO(agent.video_to_webp(clip, start=1, seconds=2)))
+            self.assertEqual(im.size, (64, 64))
+            self.assertEqual(im.n_frames, 2 * agent.VIDEO_FPS)
+            # videos dropped in the images folder work too
+            self.assertEqual(Image.open(io.BytesIO(agent.to_tuneshine_webp(clip))).n_frames,
+                             4 * agent.VIDEO_FPS)
+
+
 class FakeDevice:
     def __init__(self):
         self.local = None
@@ -364,6 +386,32 @@ class AgentTests(unittest.TestCase):
         a.update_settings({"busy_enabled": False})
         busy = next(s for s in a.library_listing()["specials"] if s["id"] == "busy")
         self.assertFalse(busy["enabled"])
+
+
+class SkipMeetingTests(unittest.TestCase):
+    def test_skip_until_next_event(self):
+        from datetime import timedelta
+        from pathlib import Path
+        here = Path(agent.__file__).parent
+        a = agent.Agent(cfg(fake_meeting="999999:1", busy_image=here / "assets" / "busy-drift.webp",
+                            builtin_idle_dir=None, idle_dirs=[here / "assets" / "idle"]))
+        a.device = FakeDevice()
+        now = agent.utcnow()
+        # two back-to-back meetings: merged into one block, two starts
+        m1 = (now - timedelta(minutes=10), now + timedelta(minutes=20))
+        m2 = (m1[1], m1[1] + timedelta(minutes=30))
+        a.calendar.intervals = agent.merge([m1, m2], timedelta(seconds=60))
+        a.calendar.starts = [m1[0], m2[0]]
+        a.tick()
+        self.assertEqual(a.device.local["itemId"], agent.BUSY_ID)
+        until = a.skip_meeting()
+        self.assertEqual(until, m2[0])             # back on when the next meeting starts
+        a.tick()
+        self.assertNotEqual(a.device.local["itemId"], agent.BUSY_ID)
+        self.assertEqual(a.snapshot()["calendar"]["skipped_until"], m2[0].isoformat())
+        a.unskip_meeting()
+        a.tick()
+        self.assertEqual(a.device.local["itemId"], agent.BUSY_ID)
 
 
 class WebTests(unittest.TestCase):
