@@ -444,6 +444,60 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(busy["enabled"])
 
 
+class FolderTests(AgentTests):
+    """Runs AgentTests' setUp (red.png and blue.png in the images folder)."""
+
+    def test_folders_rename_move_and_rotation(self):
+        a = self.agent
+        self.assertEqual(a.create_folder("Beach trip!"), "Beach trip")
+        with self.assertRaises(ValueError):
+            a.create_folder("Beach trip")
+        a.play("mine/red.png", pin=True)
+        a.update_settings({"enabled": {"mine/red.png": False}})
+        moved = a.move_item("mine/red.png", "Beach trip")
+        self.assertEqual(moved, "mine/Beach trip/red.png")
+        self.assertTrue((self.dir / "Beach trip" / "red.png").exists())
+        self.assertEqual(a.idle_id, moved)                  # what's showing follows the file
+        self.assertIn(moved, a.settings.disabled)           # and so does "off"
+        renamed = a.rename_item(moved, "Sunset/../x")
+        self.assertEqual(renamed, "mine/Beach trip/Sunsetx.png")
+        listing = a.library_listing()
+        self.assertEqual(listing["folders"], [{"name": "Beach trip", "count": 1, "enabled": True}])
+        item = next(i for i in listing["items"] if i["id"] == renamed)
+        self.assertEqual((item["folder"], item["title"]), ("Beach trip", "Sunsetx"))
+        # a whole folder can leave the rotation
+        a.update_settings({"enabled": {renamed: True, "mine/Beach trip/": False}})
+        self.assertTrue(a.is_disabled(renamed))
+        a.set_pinned(False)
+        for _ in range(3):
+            a.skip(); a.tick()
+            self.assertEqual(a.idle_id, "mine/blue.png")
+        # renaming the folder keeps it switched off; deleting it keeps the images
+        self.assertEqual(a.rename_folder("Beach trip", "Coast"), "Coast")
+        self.assertIn("mine/Coast/", a.settings.disabled)
+        (self.dir / "Coast" / ".DS_Store").write_text("x")
+        self.assertEqual(a.delete_folder("Coast"), 1)
+        self.assertFalse((self.dir / "Coast").exists())
+        self.assertTrue((self.dir / "Sunsetx.png").exists())
+        self.assertNotIn("mine/Coast/", a.settings.disabled)
+
+    def test_names_cant_escape_the_images_folder(self):
+        a = self.agent
+        for bad in ("..", "../etc", "a/b", ".hidden"):
+            with self.assertRaises((ValueError, LookupError)):
+                a.move_item("mine/red.png", bad)
+        self.assertEqual(a.create_folder("../../evil"), "evil")
+        self.assertTrue((self.dir / "evil").is_dir())
+        with self.assertRaises(LookupError):
+            a.rename_item("built-in/forest.webp", "x")
+
+    def test_upload_into_a_folder(self):
+        a = self.agent
+        a.create_folder("Art")
+        self.assertEqual(a.save_upload(b"RIFFfake", "Samurai", "Art"), "mine/Art/Samurai.webp")
+        self.assertEqual(a.save_upload(b"RIFFfake", "Samurai", "Art"), "mine/Art/Samurai-2.webp")
+
+
 class SkipMeetingTests(unittest.TestCase):
     def test_skip_until_next_event(self):
         from datetime import timedelta

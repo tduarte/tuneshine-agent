@@ -84,7 +84,16 @@
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 28px 0 12px; }
   .bar h2 { margin: 0; }
   .chips { display: flex; gap: 6px; }
-  .chip { min-height: 32px; padding: 5px 12px; font-size: 13px; font-weight: 600; }
+  .chip { min-height: 32px; padding: 5px 12px; font-size: 13px; font-weight: 600; flex: none; }
+  #chips { overflow-x: auto; scrollbar-width: none; margin: 0 -16px 12px; padding: 2px 16px; }
+  #chips::-webkit-scrollbar { display: none; }
+  .chip.new { color: var(--muted); border-style: dashed; }
+  .folder-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 12px; }
+  .folder-bar .grow { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  .folder-bar label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .folder-bar button { min-height: 34px; }
+  .inline-field { display: flex; gap: 8px; }
+  .inline-field input { flex: 1; min-width: 0; }
   .chip[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: transparent; }
 
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; }
@@ -168,13 +177,13 @@
     <div class="card stat"><div class="icon" aria-hidden="true">🪴</div><div><b id="plant-title">Dumbo</b><span id="plant-detail">…</span></div></div>
   </div>
 
-  <div class="bar">
-    <h2>Idle art</h2>
-    <div class="chips" role="group" aria-label="Filter">
-      <button class="chip" data-filter="all" aria-pressed="true">All</button>
-      <button class="chip" data-filter="built-in" aria-pressed="false">Built-in</button>
-      <button class="chip" data-filter="mine" aria-pressed="false">Mine</button>
-    </div>
+  <div class="bar"><h2>Idle art</h2></div>
+  <div class="chips" id="chips" role="group" aria-label="Show"></div>
+  <div class="folder-bar" id="folder-bar" hidden>
+    <div class="grow"><b id="folder-name"></b> <span class="meta" id="folder-count"></span></div>
+    <label><input type="checkbox" class="switch" role="switch" id="folder-enabled"> In the rotation</label>
+    <button id="folder-rename">Rename</button>
+    <button id="folder-delete" class="danger">Delete folder</button>
   </div>
   <div class="grid" id="library"></div>
 
@@ -222,6 +231,16 @@
     <input type="checkbox" class="switch" role="switch" id="item-enabled">
     <label for="item-enabled" id="item-toggle-label">In the rotation</label>
   </div>
+  <div id="item-manage" hidden>
+    <div class="field">
+      <label for="item-name">Name</label>
+      <div class="inline-field"><input id="item-name" maxlength="40" autocomplete="off"><button id="item-rename">Rename</button></div>
+    </div>
+    <div class="field">
+      <label for="item-folder">Folder</label>
+      <select id="item-folder"></select>
+    </div>
+  </div>
   <div class="actions" id="item-actions"></div>
 </dialog>
 
@@ -256,6 +275,10 @@
   <div class="field">
     <label for="crop-zoom">Zoom <span id="crop-zoom-val" class="meta">1×</span></label>
     <input type="range" id="crop-zoom" min="1" max="4" step="0.05" value="1">
+  </div>
+  <div class="field">
+    <label for="upload-folder">Folder</label>
+    <select id="upload-folder"></select>
   </div>
   <div class="field">
     <label for="upload-name">Name</label>
@@ -419,14 +442,15 @@ function renderStatus() {
 // ---- library ---------------------------------------------------------------
 
 function tile(item, special) {
+  const off = item.enabled === false || item.folder_enabled === false;
   const b = document.createElement("button");
-  b.className = "tile" + (item.enabled === false ? " off" : "");
+  b.className = "tile" + (off ? " off" : "");
   const isNow = !special && status && status.showing.kind === "idle" && status.rotation.id === item.id;
   b.innerHTML = `<div class="led"><img loading="lazy" alt=""></div><div class="name"></div>`;
   b.querySelector("img").src = mediaUrl(item.id, special);
   b.querySelector(".name").textContent = item.title;
-  b.setAttribute("aria-label", `${item.title}${isNow ? ", showing now" : ""}${item.enabled === false ? ", not in rotation" : ""}`);
-  if (isNow || item.enabled === false) {
+  b.setAttribute("aria-label", `${item.title}${isNow ? ", showing now" : ""}${off ? ", not in rotation" : ""}`);
+  if (isNow || off) {
     const badge = document.createElement("span");
     badge.className = "badge" + (isNow ? "" : " off");
     badge.textContent = isNow ? "Now" : "Off";
@@ -436,8 +460,96 @@ function tile(item, special) {
   return b;
 }
 
+// ---- folders ----
+const folderOf = (f) => f.startsWith("folder:") ? f.slice(7) : null;
+const NEW = "\u0000new";
+
+function renderChips() {
+  const folders = library.folders || [];
+  if (folderOf(filter) !== null && !folders.some(f => f.name === folderOf(filter))) filter = "mine";
+  const chip = (value, label) => {
+    const c = document.createElement("button");
+    c.className = "chip"; c.textContent = label;
+    c.setAttribute("aria-pressed", String(filter === value));
+    c.addEventListener("click", () => { filter = value; renderLibrary(); });
+    return c;
+  };
+  const chips = [chip("all", "All"), chip("built-in", "Built-in"), chip("mine", "Mine"),
+                 ...folders.map(f => chip(`folder:${f.name}`, `📁 ${f.name}`))];
+  if (status && status.uploads) {
+    const add = document.createElement("button");
+    add.className = "chip new"; add.textContent = "+ Folder";
+    add.addEventListener("click", async () => {
+      const name = await newFolder();
+      if (name) { filter = `folder:${name}`; renderLibrary(); }
+    });
+    chips.push(add);
+  }
+  $("#chips").replaceChildren(...chips);
+  const current = folders.find(f => f.name === folderOf(filter));
+  $("#folder-bar").hidden = !current;
+  if (current) {
+    $("#folder-name").textContent = current.name;
+    $("#folder-count").textContent = `${current.count} ${current.count === 1 ? "image" : "images"}`;
+    $("#folder-enabled").checked = current.enabled;
+  }
+}
+
+async function newFolder() {
+  const name = (prompt("Name the new folder") || "").trim();
+  if (!name) return null;
+  try {
+    const j = await api("/api/folder/create", { name });
+    await loadLibrary();
+    toast(`Made the folder ${j.name}`);
+    return j.name;
+  } catch (e) { toast(e.message, true); return null; }
+}
+
+// Fill a folder <select>; "New folder…" makes one on the spot.
+function folderOptions(select, selected) {
+  const opts = [["", "No folder (Mine)"], ...(library.folders || []).map(f => [f.name, f.name]), [NEW, "New folder…"]];
+  select.replaceChildren(...opts.map(([v, label]) => { const o = new Option(label, v); o.selected = v === selected; return o; }));
+  select.dataset.prev = selected;
+}
+async function chosenFolder(select) {
+  if (select.value !== NEW) { select.dataset.prev = select.value; return select.value; }
+  const name = await newFolder();
+  folderOptions(select, name ?? select.dataset.prev);
+  return name;
+}
+
+$("#folder-enabled").addEventListener("change", async (e) => {
+  const name = folderOf(filter);
+  await act("/api/settings", { enabled: { [`mine/${name}/`]: e.target.checked } },
+            e.target.checked ? `${name} is back in the rotation` : `${name} is left out of the rotation`);
+  loadLibrary();
+});
+$("#folder-rename").addEventListener("click", async () => {
+  const name = folderOf(filter);
+  const to = (prompt(`Rename the folder ${name} to`, name) || "").trim();
+  if (!to || to === name) return;
+  try {
+    const j = await api("/api/folder/rename", { name, new_name: to });
+    filter = `folder:${j.name}`; toast(`Renamed to ${j.name}`); loadLibrary();
+  } catch (e) { toast(e.message, true); }
+});
+$("#folder-delete").addEventListener("click", async () => {
+  const name = folderOf(filter);
+  if (!confirm(`Delete the folder “${name}”? Its images aren't deleted: they move back to Mine.`)) return;
+  try {
+    const j = await api("/api/folder/delete", { name });
+    filter = "mine";
+    toast(j.moved ? `Folder deleted, ${j.moved} ${j.moved === 1 ? "image" : "images"} moved to Mine` : "Folder deleted");
+    loadLibrary();
+  } catch (e) { toast(e.message, true); }
+});
+
 function renderLibrary() {
-  const items = library.items.filter(i => filter === "all" || i.source === filter);
+  renderChips();
+  const folder = folderOf(filter);
+  const items = library.items.filter(i => filter === "all" || (folder !== null
+    ? i.source === "mine" && i.folder === folder : i.source === filter));
   const tiles = items.map(i => tile(i, false));
   if (status && status.uploads && filter !== "built-in") {
     const add = document.createElement("button");
@@ -462,7 +574,10 @@ function openDialog(item, special) {
   const shared = special && item.setting === "plant_enabled" ? " Switches all the Dumbo scenes." : "";
   $("#item-meta").textContent = special
     ? (item.setting === "busy_enabled" ? "Shows during work meetings." : "Shows when Dumbo needs water, and after watering.") + shared
-    : item.source === "mine" ? "Your image" : "Built-in";
+    : item.source === "mine" ? (item.folder ? `Your image, in ${item.folder}` : "Your image") : "Built-in";
+  if (!special && item.folder_enabled === false) $("#item-meta").textContent += `. The ${item.folder} folder is out of the rotation.`;
+  $("#item-manage").hidden = !item.deletable;
+  if (item.deletable) { $("#item-name").value = item.title; folderOptions($("#item-folder"), item.folder || ""); }
   $("#item-toggle-label").textContent = special ? "On" : "In the rotation";
   $("#item-toggle-row").hidden = special && !item.available;
   $("#item-enabled").checked = item.enabled !== false;
@@ -502,11 +617,37 @@ document.querySelectorAll("dialog").forEach(d => {
   d.addEventListener("click", (e) => { if (e.target === d && fromBackdrop) d.close(); fromBackdrop = false; });
 });
 
-document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => {
-  filter = c.dataset.filter;
-  document.querySelectorAll(".chip").forEach(x => x.setAttribute("aria-pressed", String(x === c)));
-  renderLibrary();
-}));
+// rename / move from the image's dialog
+async function itemChanged(id, message) {
+  openItem.item = { ...openItem.item, id };
+  await loadLibrary();
+  const fresh = library.items.find(i => i.id === id);
+  if (fresh) {
+    openItem.item = fresh;
+    $("#item-title").textContent = fresh.title;
+    $("#item-img").src = mediaUrl(fresh.id);
+    $("#item-meta").textContent = (fresh.folder ? `Your image, in ${fresh.folder}` : "Your image")
+      + (fresh.folder_enabled === false ? `. The ${fresh.folder} folder is out of the rotation.` : "");
+    $("#item-enabled").checked = fresh.enabled;
+  }
+  toast(message);
+}
+$("#item-rename").addEventListener("click", async () => {
+  const name = $("#item-name").value.trim();
+  if (!name || !openItem || name === openItem.item.title) return;
+  try { const j = await api("/api/rename", { id: openItem.item.id, name }); await itemChanged(j.id, "Renamed"); }
+  catch (e) { toast(e.message, true); }
+});
+$("#item-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#item-rename").click(); } });
+$("#item-folder").addEventListener("change", async (e) => {
+  const folder = await chosenFolder(e.target);
+  if (folder === null || !openItem || folder === (openItem.item.folder || "")) return;
+  try {
+    const j = await api("/api/move", { id: openItem.item.id, folder });
+    await itemChanged(j.id, folder ? `Moved to ${folder}` : "Moved out of its folder");
+  } catch (e) { toast(e.message, true); folderOptions(e.target, openItem.item.folder || ""); }
+});
+$("#upload-folder").addEventListener("change", (e) => chosenFolder(e.target));
 
 // ---- upload ----------------------------------------------------------------
 
@@ -533,6 +674,7 @@ $("#file").addEventListener("change", async (e) => {
     hideToast();
     $("#upload-img").src = `/api/staged/${j.token}.webp`;
     $("#upload-name").value = j.name;
+    folderOptions($("#upload-folder"), folderOf(filter) ?? "");
     $("#upload-meta").textContent = describeUpload(j);
     $("#crop-zoom").value = "1"; $("#crop-zoom-val").textContent = "1×";
     $("#trim").hidden = !(j.video || j.animated);
@@ -674,7 +816,8 @@ async function saveUpload(play) {
   staged = null;                      // so closing the dialog doesn't discard it
   $("#upload-dlg").close();
   try {
-    await api(`/api/staged/${token}/save`, { name: $("#upload-name").value, play });
+    await api(`/api/staged/${token}/save`, { name: $("#upload-name").value, play,
+                                              folder: $("#upload-folder").value === NEW ? "" : $("#upload-folder").value });
     toast(play ? "Added and playing" : "Added to the rotation");
     await loadLibrary(); refresh();
   } catch (e) { toast(e.message, true); }

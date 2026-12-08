@@ -410,11 +410,29 @@ def video_to_webp(path: Path, start: float = 0.0, seconds: float | None = None,
     return _encode_panel(frames, [round(1000 / fps)] * len(frames), path.name)
 
 
+def clean_name(name: str, fallback: str = "image") -> str:
+    """A safe file or folder name: letters (any language), digits, spaces, - and _."""
+    cleaned = re.sub(r"[^\w \-]+", "", name).strip(" -_")[:40]
+    return cleaned or fallback
+
+
+def folder_of(item_id: str) -> str:
+    """"Beach" for "mine/Beach/x.webp"; "" for "mine/x.webp"."""
+    parts = item_id.split("/")
+    return parts[1] if len(parts) == 3 else ""
+
+
+def folder_key(folder: str, source: str = "mine") -> str:
+    """How a whole folder is listed in Settings.disabled."""
+    return f"{source}/{folder}/"
+
+
 class IdleLibrary:
     """The idle images: built-in scenes plus your folders, in a shuffled rotation.
 
     Each image has an id "<source>/<file name>", e.g. "built-in/forest.webp" or
-    "mine/beach.jpg". The first folder of yours is "mine" (uploads go there).
+    "mine/beach.jpg"; images in a subfolder (one level) are "mine/Beach/x.webp".
+    The first folder of yours is "mine" (uploads go there).
     """
 
     def __init__(self, dirs: list[Path], builtin: Path | None = None):
@@ -434,14 +452,35 @@ class IdleLibrary:
     def upload_dir(self) -> Path | None:
         return next((d for label, d in self.sources if label == "mine"), None)
 
+    @staticmethod
+    def _images_in(d: Path) -> list[Path]:
+        try:
+            return sorted((p for p in d.iterdir() if p.is_file() and not p.name.startswith(".")
+                           and p.suffix.lower() in IMAGE_SUFFIXES), key=lambda p: p.name.lower())
+        except OSError:
+            return []
+
     def items(self) -> dict[str, Path]:
         found: dict[str, Path] = {}
         for label, d in self.sources:
-            if d.is_dir():
-                for p in sorted(d.iterdir(), key=lambda p: p.name.lower()):
-                    if p.suffix.lower() in IMAGE_SUFFIXES and not p.name.startswith("."):
-                        found[f"{label}/{p.name}"] = p
+            if not d.is_dir():
+                continue
+            for p in self._images_in(d):
+                found[f"{label}/{p.name}"] = p
+            for sub in self.folders(d):
+                for p in self._images_in(d / sub):
+                    found[f"{label}/{sub}/{p.name}"] = p
         return found
+
+    @staticmethod
+    def folders(d: Path | None) -> list[str]:
+        if d is None or not d.is_dir():
+            return []
+        try:
+            return sorted((p.name for p in d.iterdir()
+                           if p.is_dir() and not p.name.startswith((".", "@"))), key=str.lower)
+        except OSError:
+            return []
 
     def load(self, path: Path) -> bytes | None:
         try:
@@ -793,8 +832,13 @@ class Agent:
         self.sent = {key: data} if key else {}
         self.state = {**self.state, "localMetadata": {"itemId": key} if key else None}
 
+    def is_disabled(self, item_id: str) -> bool:
+        off = self.settings.disabled
+        folder = folder_of(item_id)
+        return item_id in off or (bool(folder) and folder_key(folder, item_id.split("/")[0]) in off)
+
     def pick_idle(self) -> None:
-        skip = set(self.settings.disabled)
+        skip = {i for i in self.library.items() if self.is_disabled(i)}
         # never "change" to the image already showing, unless it's the only one
         picked = self.library.next(skip | {self.idle_id}) or self.library.next(skip)
         self.idle_id, self.idle_data = picked if picked else (None, None)
@@ -896,7 +940,7 @@ class Agent:
         # 5) Idle art, rotating every rotate_minutes unless pinned.
         if (self.idle_id is None
                 or (not self.pinned and time.monotonic() >= self.next_rotate)
-                or (not self.pinned and self.idle_id in self.settings.disabled)
+                or (not self.pinned and self.is_disabled(self.idle_id))
                 or (self.idle_id not in self.library.items())):
             self.pick_idle()
         if self.idle_id is None:
@@ -1004,6 +1048,142 @@ class Agent:
             s.save()
         self.wake.set()
 
+    # -- your images and folders (only the "mine" folder is managed) -------
+
+    def _mine_dir(self) -> Path:
+        d = self.library.upload_dir
+        if d is None:
+            raise ValueError("no images folder is set up (IMAGES_DIR)")
+        return d
+
+    def _mine_item(self, item_id: str) -> Path:
+        path = self.library.items().get(item_id)
+        if not path or not item_id.startswith("mine/"):
+            raise LookupError("only your own images can be changed")
+        return path
+
+    def _folder_dir(self, folder: str, must_exist: bool = True) -> Path:
+        base = self._mine_dir()
+        if not folder:
+            return base
+        if folder != clean_name(folder, "") or folder.startswith("."):
+            raise ValueError("that isn't a valid folder name")
+        d = base / folder
+        if must_exist and not d.is_dir():
+            raise LookupError(f"there's no folder called {folder}")
+        return d
+
+    @staticmethod
+    def _free_path(d: Path, stem: str, suffix: str, current: Path | None = None) -> Path:
+        target, n = d / f"{stem}{suffix}", 2
+        while target.exists() and target != current:
+            target, n = d / f"{stem}-{n}{suffix}", n + 1
+        return target
+
+    def _relabel(self, mapping: dict[str, str]) -> None:
+        """After files or folders moved: carry ids over in settings and state."""
+        if not mapping:
+            return
+        s = self.settings
+        s.disabled = [mapping.get(i, i) for i in s.disabled]
+        s.save()
+        if self.idle_id in mapping:
+            self.idle_id = mapping[self.idle_id]
+        lib = self.library
+        lib.playlist = [mapping.get(i, i) for i in lib.playlist]
+        if lib.last in mapping:
+            lib.last = mapping[lib.last]
+
+    def _move_file(self, item_id: str, path: Path, target: Path) -> str:
+        if target != path:
+            path.rename(target)
+            if path in self.library.cache:
+                self.library.cache[target] = self.library.cache.pop(path)
+        folder = target.parent.name if target.parent != self._mine_dir() else ""
+        new_id = f"mine/{folder}/{target.name}" if folder else f"mine/{target.name}"
+        self._relabel({item_id: new_id})
+        return new_id
+
+    def save_upload(self, data: bytes, name: str, folder: str = "") -> str:
+        with self.lock:
+            d = self._folder_dir(folder)
+            target = self._free_path(d, clean_name(name), ".webp")
+            target.write_bytes(data)
+        return f"mine/{folder}/{target.name}" if folder else f"mine/{target.name}"
+
+    def rename_item(self, item_id: str, name: str) -> str:
+        with self.lock:
+            path = self._mine_item(item_id)
+            target = self._free_path(path.parent, clean_name(name), path.suffix, current=path)
+            new_id = self._move_file(item_id, path, target)
+        log.info("renamed %s to %s", item_id, new_id)
+        return new_id
+
+    def move_item(self, item_id: str, folder: str) -> str:
+        with self.lock:
+            path = self._mine_item(item_id)
+            d = self._folder_dir(folder)
+            if d == path.parent:
+                return item_id
+            target = self._free_path(d, path.stem, path.suffix)
+            new_id = self._move_file(item_id, path, target)
+        log.info("moved %s to %s", item_id, new_id)
+        return new_id
+
+    def create_folder(self, name: str) -> str:
+        with self.lock:
+            name = clean_name(name, "")
+            if not name:
+                raise ValueError("give the folder a name")
+            d = self._folder_dir(name, must_exist=False)
+            if d.exists():
+                raise ValueError(f"there's already a folder called {name}")
+            d.mkdir()
+        log.info("created folder %s", name)
+        return name
+
+    def rename_folder(self, folder: str, new_name: str) -> str:
+        with self.lock:
+            old = self._folder_dir(folder)
+            new_name = clean_name(new_name, "")
+            if not new_name:
+                raise ValueError("give the folder a name")
+            if new_name == folder:
+                return folder
+            new = self._folder_dir(new_name, must_exist=False)
+            if new.exists():
+                raise ValueError(f"there's already a folder called {new_name}")
+            before = [i for i in self.library.items() if i.startswith(f"mine/{folder}/")]
+            old.rename(new)
+            for path in [p for p in self.library.cache if p.parent == old]:
+                self.library.cache[new / path.name] = self.library.cache.pop(path)
+            mapping = {i: f"mine/{new_name}/{i.split('/', 2)[2]}" for i in before}
+            mapping[folder_key(folder)] = folder_key(new_name)
+            self._relabel(mapping)
+        log.info("renamed folder %s to %s", folder, new_name)
+        return new_name
+
+    def delete_folder(self, folder: str) -> int:
+        """Remove a folder; its images move back to the top level, never deleted."""
+        with self.lock:
+            d = self._folder_dir(folder)
+            if not folder:
+                raise ValueError("pick a folder")
+            moved = 0
+            for item_id, path in list(self.library.items().items()):
+                if item_id.startswith(f"mine/{folder}/"):
+                    self._move_file(item_id, path, self._free_path(self._mine_dir(), path.stem, path.suffix))
+                    moved += 1
+            for leftover in d.iterdir():       # hidden files (.DS_Store and the like)
+                if leftover.is_file() and leftover.name.startswith("."):
+                    leftover.unlink()
+            d.rmdir()                          # fails if anything else is still in it
+            self._relabel({folder_key(folder): ""})
+            self.settings.disabled = [i for i in self.settings.disabled if i]
+            self.settings.save()
+        log.info("deleted folder %s (%d images moved out)", folder, moved)
+        return moved
+
     def set_brightness(self, active: int | None = None, idle: int | None = None) -> None:
         body = {k: max(1, min(100, int(v))) for k, v in (("active", active), ("idle", idle))
                 if v is not None}
@@ -1062,9 +1242,17 @@ class Agent:
 
     def library_listing(self) -> dict:
         disabled = set(self.settings.disabled)
-        items = [{"id": i, "title": title_of(i), "source": i.split("/", 1)[0],
-                  "enabled": i not in disabled, "deletable": i.startswith("mine/")}
-                 for i in self.library.items()]
+        items = []
+        for i in self.library.items():
+            source, folder = i.split("/", 1)[0], folder_of(i)
+            items.append({"id": i, "title": title_of(i), "source": source, "folder": folder,
+                          "enabled": i not in disabled,
+                          "folder_enabled": not folder or folder_key(folder, source) not in disabled,
+                          "deletable": i.startswith("mine/")})
+        folders = [{"name": f, "count": sum(1 for i in items if i["source"] == "mine"
+                                             and i["folder"] == f),
+                    "enabled": folder_key(f) not in disabled}
+                   for f in self.library.folders(self.library.upload_dir)]
         specials = []
         for k, v in SPECIALS.items():
             setting = SPECIAL_SETTING[k.split("-", 1)[0]]
@@ -1072,7 +1260,7 @@ class Agent:
             specials.append({"id": k, "title": v, "setting": setting, "available": available,
                              "enabled": available and getattr(self.settings, setting),
                              "deletable": False})
-        return {"items": items, "specials": specials}
+        return {"items": items, "folders": folders, "specials": specials}
 
     # -- run --------------------------------------------------------------
 

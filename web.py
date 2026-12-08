@@ -10,7 +10,6 @@ from __future__ import annotations
 import io
 import json
 import logging
-import re
 import secrets
 import tempfile
 import threading
@@ -36,8 +35,7 @@ STAGED_TTL = 3600
 
 
 def safe_stem(name: str) -> str:
-    stem = re.sub(r"[^A-Za-z0-9 _-]+", "", Path(name).stem).strip(" -_")[:40]
-    return stem or "image"
+    return core.clean_name(Path(name).stem)
 
 
 def describe_webp(data: bytes) -> dict:
@@ -124,6 +122,16 @@ class App:
                 self.now_cache.clear()
             self.now_cache[key] = data
         return data
+
+
+LIBRARY_ACTIONS = {
+    "/api/rename": lambda a, b: {"id": a.rename_item(str(b.get("id") or ""), str(b.get("name") or ""))},
+    "/api/move": lambda a, b: {"id": a.move_item(str(b.get("id") or ""), str(b.get("folder") or ""))},
+    "/api/folder/create": lambda a, b: {"name": a.create_folder(str(b.get("name") or ""))},
+    "/api/folder/rename": lambda a, b: {"name": a.rename_folder(str(b.get("name") or ""),
+                                                                str(b.get("new_name") or ""))},
+    "/api/folder/delete": lambda a, b: {"moved": a.delete_folder(str(b.get("name") or ""))},
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -263,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
             self.app.discard(path[len("/api/staged/"):-len("/discard")])
         elif path == "/api/delete":
             return self._delete(str(body.get("id") or ""))
+        elif path in LIBRARY_ACTIONS:
+            return self._library_action(path, body)
         else:
             return self._error(404, "not found")
         self._json({"ok": True})
@@ -379,20 +389,29 @@ class Handler(BaseHTTPRequestHandler):
         staged = self.app.staged.get(token)
         if not staged:
             return self._error(404, "that upload expired, add it again")
-        folder = a.library.upload_dir
-        stem = safe_stem(str(body.get("name") or staged["name"]))
-        target = folder / f"{stem}.webp"
-        n = 2
-        while target.exists():
-            target = folder / f"{stem}-{n}.webp"
-            n += 1
-        target.write_bytes(staged["data"])
+        try:
+            item_id = a.save_upload(staged["data"], safe_stem(str(body.get("name") or staged["name"])),
+                                    str(body.get("folder") or ""))
+        except (ValueError, LookupError) as exc:
+            return self._error(400, str(exc))
         self.app.discard(token)
-        item_id = f"mine/{target.name}"
         log.info("added %s", item_id)
         if body.get("play"):
             a.play(item_id)
         self._json({"ok": True, "id": item_id})
+
+    def _library_action(self, path: str, body: dict) -> None:
+        try:
+            result = LIBRARY_ACTIONS[path](self.app.agent, body)
+        except LookupError as exc:
+            return self._error(404, str(exc.args[0] if exc.args else exc))
+        except ValueError as exc:
+            return self._error(400, str(exc))
+        except OSError as exc:
+            log.warning("%s failed: %s", path, exc)
+            return self._error(409, f"couldn't do that in the images folder ({exc.strerror or exc})")
+        self.app.agent.wake.set()
+        self._json({"ok": True, **result})
 
     def _delete(self, item_id: str) -> None:
         a = self.app.agent
