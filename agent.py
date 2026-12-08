@@ -214,10 +214,18 @@ def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
     with Image.open(io.BytesIO(data)) as im:
         if (im.format == "WEBP" and im.size == (PANEL, PANEL) and len(data) <= MAX_UPLOAD):
             return data  # already panel-ready
+        # Phone photos are often stored sideways with an EXIF "orientation" tag.
+        orientation = im.getexif().get(0x0112, 1)
+        upright = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+                   4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+                   6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+                   8: Image.Transpose.ROTATE_90}.get(orientation)
         frames, durations = [], []
         for frame in ImageSequence.Iterator(im):
             durations.append(max(20, int(frame.info.get("duration", 100) or 100)))
             rgba = frame.convert("RGBA")
+            if upright is not None:
+                rgba = rgba.transpose(upright)
             w, h = rgba.size
             side = min(w, h)
             box = ((w - side) // 2, (h - side) // 2, (w - side) // 2 + side, (h - side) // 2 + side)

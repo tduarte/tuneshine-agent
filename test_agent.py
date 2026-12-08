@@ -186,6 +186,21 @@ class ImageTests(unittest.TestCase):
         self.assertIn("built-in/cat.webp", lib.items())
         self.assertEqual(lib.upload_dir, self.dir)
 
+    def test_phone_photo_is_turned_upright(self):
+        import io
+        from PIL import Image
+        # stored landscape, left red / right blue, tagged "rotate 90° clockwise to view"
+        im = Image.new("RGB", (400, 400), (255, 0, 0))
+        im.paste((0, 0, 255), (200, 0, 400, 400))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", exif=exif)
+        out = self._open(agent.to_tuneshine_webp(buf.getvalue(), "phone.jpg")).convert("RGB")
+        top, bottom = out.getpixel((32, 4)), out.getpixel((32, 60))
+        self.assertGreater(top[0], top[2])        # red is now on top
+        self.assertGreater(bottom[2], bottom[0])  # blue at the bottom
+
     def test_bytes_input(self):
         import io
         from PIL import Image
