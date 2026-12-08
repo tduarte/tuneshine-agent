@@ -14,7 +14,7 @@ services:
       TZ: "America/Los_Angeles"
       IMAGES_DIR: "/images"
       ROTATE_MINUTES: "10"
-      HASS_URL: "http://192.168.7.213:8123"       # Home Assistant's LAN address (reserve it too)
+      HASS_URL_FILE: "/secrets/HASS_URL"          # Home Assistant's LAN address, e.g. 192.168.7.213:8123
       HASS_TOKEN_FILE: "/secrets/HASS_TOKEN"
       PLANT_ENTITY: "plant.dumbo"
     volumes:

@@ -79,7 +79,7 @@ The logs only show counts and times. They never include the calendar URL, meetin
 
 ## Deploy on TrueNAS
 
-1. In tinysecret, add a secret named `WORK_CALENDAR_ICS_URL` with the calendar's ICS URL. For the plant reminder, also add `HASS_URL` and `HASS_TOKEN`.
+1. In tinysecret, add a secret named `WORK_CALENDAR_ICS_URL` with the calendar's ICS URL. For the plant reminder, also add `HASS_URL` (Home Assistant's LAN address and port, e.g. `192.168.7.213:8123`) and `HASS_TOKEN`.
 2. In your router, reserve the Tuneshine's IP address.
 3. **Apps → Discover Apps → ⋮ → Install via YAML**. Name it `tuneshine-agent` and paste in [`compose.yaml`](compose.yaml).
 4. Check the app logs for a line like `calendar: 6 busy blocks in the next 2 days, next Tue 09:00`.
