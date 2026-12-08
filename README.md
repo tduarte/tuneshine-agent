@@ -11,7 +11,12 @@ What the Tuneshine shows, from highest priority to lowest:
 
 ## Idle art
 
-- Built-in scenes are lossless 64x64 pixel art: ocean, sunrise, forest and night. `tools/make_idle_animations.py` regenerates them.
+- Built-in scenes are lossless 64x64 pixel art: ocean, sunrise, forest, night, and a sleeping Russian Blue cat. The cat wakes up and yawns about every 2 minutes. `tools/make_idle_animations.py` and `tools/make_cat_animation.py` regenerate them.
+- Designing for the LEDs:
+  - Values below about 20 per channel are off.
+  - At idle brightness, anything meant to be seen needs a channel value of at least about 48–64.
+  - Use black or flat fills near black. Dithering into black turns into scattered dots.
+  - Saturated colours look best. Dark navy, brown and charcoal turn to mud.
 - To add your own, drop PNG, JPEG, GIF, WebP or BMP files into `IMAGES_DIR`. The agent:
   - centre-crops each one to a square and scales it to 64x64. Pixel art is scaled without smoothing; photos get a light sharpening and colour boost.
   - keeps GIF and WebP animation.

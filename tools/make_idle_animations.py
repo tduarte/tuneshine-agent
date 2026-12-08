@@ -58,7 +58,7 @@ def step(v, n):
 
 def ocean(t):
     """Banded waves rolling toward you, with foam on each crest."""
-    pal = [[8, 28, 64], [12, 52, 104], [16, 84, 140], [28, 124, 168], [52, 168, 188], [96, 204, 204]]
+    pal = [[10, 40, 92], [12, 56, 112], [16, 84, 140], [28, 124, 168], [52, 168, 188], [96, 204, 204]]
     # perspective: bands get taller toward the bottom
     depth = yy ** 1.6
     p = depth * 5 + 0.18 * np.sin(TAU * xx * 1.0 + t) + 0.08 * np.sin(TAU * xx * 2 - 2 * t)
@@ -81,8 +81,8 @@ def sunrise(t):
     img = paint(img, disc(32, cy, 6), [255, 244, 196])           # hot core
     far = 46 + np.round(3 * np.sin(TAU * xx * 1.3 + 1.0) + 2 * np.sin(TAU * xx * 3.1)).astype(int)
     near = 53 + np.round(4 * np.sin(TAU * xx * 0.8 + 2.4) + 1.5 * np.sin(TAU * xx * 4.7)).astype(int)
-    img = paint(img, Y >= far, [52, 48, 72])
-    img = paint(img, Y >= near, [24, 26, 40])
+    img = paint(img, Y >= far, [60, 70, 104])
+    img = paint(img, Y >= near, [0, 0, 0])      # silhouette: dark greys vanish on LEDs
     return img
 
 
@@ -115,8 +115,12 @@ def pine(img, cx, base, h, colour):
 
 def forest(t):
     """Aurora ribbons over a pine ridge."""
-    img = dither(0.2 + 0.8 * yy, [[6, 10, 24], [10, 18, 38], [14, 26, 50]])
-    img = twinkle(img, t, _STARS[:30], [None, [70, 90, 120], [150, 170, 200]])
+    # black sky (no dark dither), teal glow behind the ridge so pines read
+    img = np.zeros((N, N, 3))
+    img[Y >= 42] = [12, 52, 50]
+    img[Y >= 49] = [20, 80, 72]
+    img[Y >= 55] = [30, 112, 96]
+    img = twinkle(img, t, _STARS[:30], [None, [90, 110, 150], [170, 190, 230]])
     a = np.zeros((N, N))
     for k, (speed, height, width) in enumerate([(1, 0.30, 0.05), (-1, 0.42, 0.06), (1, 0.55, 0.04)]):
         centre = height + 0.07 * np.sin(TAU * xx * (1 + 0.35 * k) + speed * t + k)
@@ -126,16 +130,22 @@ def forest(t):
     lvl = np.clip(np.floor(np.clip(a, 0, 1) * 3 + BAYER), 0, 3).astype(int)
     for i, col in enumerate([[18, 96, 74], [32, 160, 110], [110, 226, 150]], start=1):
         img = paint(img, lvl == i, col)
-    img = paint(img, Y >= 60, [6, 16, 14])
+    img = paint(img, Y >= 60, [0, 0, 0])
     for cx, h in [(4, 14), (13, 20), (22, 12), (31, 17), (41, 22), (50, 13), (59, 18)]:
-        img = pine(img, cx, 61, h, [8, 22, 18])
+        img = pine(img, cx, 61, h, [0, 0, 0])
     return img
 
 
 def night(t):
     """Crescent moon, twinkling stars, and a shooting star once per loop."""
-    img = dither(0.15 + 0.85 * yy, [[4, 6, 22], [8, 12, 36], [14, 20, 52], [22, 30, 70]])
-    img = twinkle(img, t, _STARS, [[30, 40, 80], [110, 120, 170], [230, 236, 255]])
+    # flat steps from black to a visible blue: dark dithers break up on LEDs
+    img = np.zeros((N, N, 3))
+    img[Y >= 38] = [14, 22, 64]
+    img[Y >= 46] = [22, 34, 92]
+    img[Y >= 52] = [32, 48, 124]
+    img = twinkle(img, t, _STARS, [[60, 70, 120], [130, 140, 190], [235, 240, 255]])
+    hills = 54 + np.round(3 * np.sin(TAU * xx * 1.1 + 0.6) + 1.5 * np.sin(TAU * xx * 3.3)).astype(int)
+    img = paint(img, Y >= hills, [0, 0, 0])
     moon = disc(46, 15, 8) & ~disc(49, 12, 7)
     img = paint(img, disc(46, 15, 9) & ~disc(49, 12, 7) & ~moon, [50, 60, 100])  # faint rim
     img = paint(img, moon, [240, 236, 206])
