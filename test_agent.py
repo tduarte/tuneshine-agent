@@ -491,6 +491,32 @@ class FolderTests(AgentTests):
         with self.assertRaises(LookupError):
             a.rename_item("built-in/forest.webp", "x")
 
+    def test_play_only_one_folder(self):
+        a = self.agent
+        a.create_folder("Art")
+        a.move_item("mine/red.png", "Art")
+        a.tick()
+        a.update_settings({"only_folder": "Art"})
+        for _ in range(3):
+            a.tick()
+            self.assertEqual(a.idle_id, "mine/Art/red.png")
+            a.skip()
+        # renaming the folder keeps the choice; it's saved
+        a.rename_folder("Art", "Gallery")
+        a.tick()
+        self.assertEqual((a.settings.only_folder, a.idle_id), ("Gallery", "mine/Gallery/red.png"))
+        self.assertIn('"only_folder": "Gallery"', (a.cfg.state_dir / "settings.json").read_text())
+        # nothing playable in it: everything rotates again, and the listing says so
+        a.update_settings({"enabled": {"mine/Gallery/red.png": False}})
+        a.skip(); a.tick()
+        self.assertEqual(a.idle_id, "mine/blue.png")
+        self.assertTrue(a.library_listing()["only_folder_empty"])
+        # deleting the folder clears the choice; unknown folders are refused
+        a.delete_folder("Gallery")
+        self.assertEqual(a.settings.only_folder, "")
+        with self.assertRaises(LookupError):
+            a.update_settings({"only_folder": "Nope"})
+
     def test_upload_into_a_folder(self):
         a = self.agent
         a.create_folder("Art")

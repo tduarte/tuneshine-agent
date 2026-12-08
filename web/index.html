@@ -92,6 +92,11 @@
   .folder-bar .grow { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
   .folder-bar label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
   .folder-bar button { min-height: 34px; }
+  .only-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border: 1px solid var(--accent); background: rgba(140,155,255,.1); border-radius: var(--radius); padding: 8px 8px 8px 14px; margin-bottom: 12px; font-size: 14px; }
+  .only-banner .grow { flex: 1 1 auto; }
+  .only-banner .meta { display: block; color: var(--warn); font-size: 13px; }
+  .only-banner button { min-height: 34px; }
+  #folder-only[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
   .inline-field { display: flex; gap: 8px; }
   .inline-field input { flex: 1; min-width: 0; }
   .chip[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: transparent; }
@@ -178,10 +183,15 @@
   </div>
 
   <div class="bar"><h2>Idle art</h2></div>
+  <div class="only-banner" id="only-banner" hidden>
+    <span class="grow">Rotation: only <b id="only-name"></b><span class="meta" id="only-note"></span></span>
+    <button id="only-off">Play everything</button>
+  </div>
   <div class="chips" id="chips" role="group" aria-label="Show"></div>
   <div class="folder-bar" id="folder-bar" hidden>
     <div class="grow"><b id="folder-name"></b> <span class="meta" id="folder-count"></span></div>
     <label><input type="checkbox" class="switch" role="switch" id="folder-enabled"> In the rotation</label>
+    <button id="folder-only">Play only this folder</button>
     <button id="folder-rename">Rename</button>
     <button id="folder-delete" class="danger">Delete folder</button>
   </div>
@@ -311,6 +321,10 @@ async function api(path, body) {
 // sticky: stays up until the next toast or hideToast(), for slow work.
 function toast(msg, error = false, sticky = false) {
   const t = $("#toast");
+  // An open dialog sits in the browser's top layer, above everything else on
+  // the page, so the toast has to live inside it to be seen.
+  const host = document.querySelector("dialog[open]") || document.body;
+  if (t.parentElement !== host) host.append(t);
   t.textContent = msg; t.className = "toast show" + (error ? " error" : "");
   clearTimeout(toast.timer);
   if (!sticky) toast.timer = setTimeout(hideToast, 2600);
@@ -488,7 +502,15 @@ function renderChips() {
   $("#chips").replaceChildren(...chips);
   const current = folders.find(f => f.name === folderOf(filter));
   $("#folder-bar").hidden = !current;
+  const only = library.only_folder || "";
+  $("#only-banner").hidden = !only;
+  $("#only-name").textContent = only;
+  $("#only-note").textContent = library.only_folder_empty
+    ? "Nothing in it can play right now, so everything is rotating." : "";
   if (current) {
+    const isOnly = only === current.name;
+    $("#folder-only").textContent = isOnly ? "Playing only this folder" : "Play only this folder";
+    $("#folder-only").setAttribute("aria-pressed", String(isOnly));
     $("#folder-name").textContent = current.name;
     $("#folder-count").textContent = `${current.count} ${current.count === 1 ? "image" : "images"}`;
     $("#folder-enabled").checked = current.enabled;
@@ -525,6 +547,16 @@ $("#folder-enabled").addEventListener("change", async (e) => {
             e.target.checked ? `${name} is back in the rotation` : `${name} is left out of the rotation`);
   loadLibrary();
 });
+async function setOnlyFolder(name) {
+  await act("/api/settings", { only_folder: name },
+            name ? `Rotating only ${name}` : "Rotating everything again");
+  await loadLibrary(); refresh();
+}
+$("#folder-only").addEventListener("click", () => {
+  const name = folderOf(filter);
+  setOnlyFolder(library.only_folder === name ? "" : name);
+});
+$("#only-off").addEventListener("click", () => setOnlyFolder(""));
 $("#folder-rename").addEventListener("click", async () => {
   const name = folderOf(filter);
   const to = (prompt(`Rename the folder ${name} to`, name) || "").trim();

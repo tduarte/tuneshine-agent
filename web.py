@@ -260,7 +260,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/try/stop":
             a.stop_preview()
         elif path == "/api/settings":
-            a.update_settings(body)
+            try:
+                a.update_settings(body)
+            except LookupError as exc:
+                return self._error(404, str(exc.args[0] if exc.args else exc))
         elif path == "/api/brightness":
             a.set_brightness(body.get("active"), body.get("idle"))
         elif path.startswith("/api/staged/") and path.endswith("/save"):

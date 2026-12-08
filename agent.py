@@ -754,6 +754,7 @@ class Settings:
     busy_enabled: bool = True
     plant_enabled: bool = True
     disabled: list[str] = field(default_factory=list)   # ids left out of the rotation
+    only_folder: str = ""          # when set, the rotation plays just this folder of yours
 
     @classmethod
     def load(cls, cfg: Config) -> "Settings":
@@ -762,7 +763,8 @@ class Settings:
         if path and path.exists():
             try:
                 raw = json.loads(path.read_text())
-                for key in ("rotate_minutes", "busy_enabled", "plant_enabled", "disabled"):
+                for key in ("rotate_minutes", "busy_enabled", "plant_enabled", "disabled",
+                            "only_folder"):
                     if key in raw:
                         setattr(s, key, raw[key])
             except Exception as exc:
@@ -775,7 +777,7 @@ class Settings:
         if not path:
             return
         data = {k: getattr(self, k) for k in ("rotate_minutes", "busy_enabled",
-                                               "plant_enabled", "disabled")}
+                                               "plant_enabled", "disabled", "only_folder")}
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2))
         tmp.replace(path)
@@ -837,8 +839,21 @@ class Agent:
         folder = folder_of(item_id)
         return item_id in off or (bool(folder) and folder_key(folder, item_id.split("/")[0]) in off)
 
+    def only_folder_items(self) -> list[str]:
+        """The playable images in the "only this folder" folder, if one is chosen."""
+        only = self.settings.only_folder
+        return [i for i in self.library.items()
+                if only and i.startswith(f"mine/{only}/") and not self.is_disabled(i)]
+
+    def in_rotation(self, item_id: str) -> bool:
+        if self.is_disabled(item_id):
+            return False
+        only = self.settings.only_folder
+        # A chosen folder with nothing playable in it falls back to everything.
+        return not only or item_id.startswith(f"mine/{only}/") or not self.only_folder_items()
+
     def pick_idle(self) -> None:
-        skip = {i for i in self.library.items() if self.is_disabled(i)}
+        skip = {i for i in self.library.items() if not self.in_rotation(i)}
         # never "change" to the image already showing, unless it's the only one
         picked = self.library.next(skip | {self.idle_id}) or self.library.next(skip)
         self.idle_id, self.idle_data = picked if picked else (None, None)
@@ -940,7 +955,7 @@ class Agent:
         # 5) Idle art, rotating every rotate_minutes unless pinned.
         if (self.idle_id is None
                 or (not self.pinned and time.monotonic() >= self.next_rotate)
-                or (not self.pinned and self.is_disabled(self.idle_id))
+                or (not self.pinned and not self.in_rotation(self.idle_id))
                 or (self.idle_id not in self.library.items())):
             self.pick_idle()
         if self.idle_id is None:
@@ -1040,6 +1055,13 @@ class Agent:
             for key in ("busy_enabled", "plant_enabled"):
                 if key in changes:
                     setattr(s, key, bool(changes[key]))
+            if "only_folder" in changes:
+                only = str(changes["only_folder"] or "")
+                if only and only not in self.library.folders(self.library.upload_dir):
+                    raise LookupError(f"there's no folder called {only}")
+                s.only_folder = only
+                if only:
+                    self.pinned = False        # "only this folder" starts rotating it now
             for item_id, on in (changes.get("enabled") or {}).items():
                 if on and item_id in s.disabled:
                     s.disabled.remove(item_id)
@@ -1159,6 +1181,8 @@ class Agent:
                 self.library.cache[new / path.name] = self.library.cache.pop(path)
             mapping = {i: f"mine/{new_name}/{i.split('/', 2)[2]}" for i in before}
             mapping[folder_key(folder)] = folder_key(new_name)
+            if self.settings.only_folder == folder:
+                self.settings.only_folder = new_name
             self._relabel(mapping)
         log.info("renamed folder %s to %s", folder, new_name)
         return new_name
@@ -1178,6 +1202,8 @@ class Agent:
                 if leftover.is_file() and leftover.name.startswith("."):
                     leftover.unlink()
             d.rmdir()                          # fails if anything else is still in it
+            if self.settings.only_folder == folder:
+                self.settings.only_folder = ""
             self._relabel({folder_key(folder): ""})
             self.settings.disabled = [i for i in self.settings.disabled if i]
             self.settings.save()
@@ -1260,7 +1286,9 @@ class Agent:
             specials.append({"id": k, "title": v, "setting": setting, "available": available,
                              "enabled": available and getattr(self.settings, setting),
                              "deletable": False})
-        return {"items": items, "folders": folders, "specials": specials}
+        only = self.settings.only_folder
+        return {"items": items, "folders": folders, "specials": specials, "only_folder": only,
+                "only_folder_empty": bool(only) and not self.only_folder_items()}
 
     # -- run --------------------------------------------------------------
 
