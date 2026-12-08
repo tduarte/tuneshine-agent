@@ -20,6 +20,7 @@
     --good: #5ad19a; --warn: #f2b84b; --bad: #ff6b7a; --radius: 16px;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
@@ -127,6 +128,16 @@
   .field input[type=range] { padding: 0; accent-color: var(--accent); background: none; border: 0; }
   .field label .meta { font-weight: 400; margin-left: 6px; }
   #upload-img.busy { opacity: .4; transition: opacity .2s; }
+  #upload-dlg .led { max-width: 200px; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; margin-top: 14px; }
+  .seg button { min-height: 36px; border: 0; background: none; justify-content: center; }
+  .seg button[aria-pressed=true] { background: var(--line); color: var(--text); }
+  .crop { position: relative; width: max-content; max-width: 100%; margin: 0 auto; touch-action: none; user-select: none; -webkit-user-select: none; border-radius: 10px; overflow: hidden; cursor: crosshair; background: #000; }
+  .crop img { display: block; max-width: calc(min(420px, 100vw - 24px) - 42px); max-height: 240px; pointer-events: none; -webkit-user-drag: none; }
+  .crop-box { position: absolute; border: 2px solid #fff; border-radius: 3px; box-shadow: 0 0 0 9999px rgba(0,0,0,.55); cursor: grab; outline: none; }
+  .crop-box:focus-visible { border-color: var(--accent); }
+  .crop.dragging .crop-box { cursor: grabbing; }
+  .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
 
   .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 999px; font-weight: 600; font-size: 14px; opacity: 0; transition: .2s; pointer-events: none; max-width: calc(100vw - 32px); }
   .toast.show { opacity: 1; transform: translateX(-50%); }
@@ -220,11 +231,16 @@
   <h3 id="upload-title" style="text-transform:none">How it will look</h3>
   <p class="meta" id="upload-meta"></p>
   <div id="trim" hidden>
+    <div class="seg" role="group" aria-label="Show it as">
+      <button type="button" id="mode-anim" aria-pressed="true">Animation</button>
+      <button type="button" id="mode-still" aria-pressed="false">Still</button>
+    </div>
+    <p class="hint" id="live-hint" hidden>This looks like a Live Photo, so it starts as a still. Pick the frame below.</p>
     <div class="field">
-      <label for="trim-start">Start at <span id="trim-start-val" class="meta">0 s</span></label>
+      <label for="trim-start"><span id="trim-start-label">Start at</span> <span id="trim-start-val" class="meta">0 s</span></label>
       <input type="range" id="trim-start" min="0" max="0" step="0.5" value="0">
     </div>
-    <div class="field">
+    <div class="field" id="trim-len-field">
       <label for="trim-len">Length</label>
       <select id="trim-len">
         <option value="3">3 seconds</option><option value="5">5 seconds</option>
@@ -232,6 +248,14 @@
         <option value="20">20 seconds</option>
       </select>
     </div>
+  </div>
+  <div class="field">
+    <span class="label-like" style="font-weight:600">Crop <span class="meta" style="font-weight:400;margin-left:6px">drag the square or tap where to centre it</span></span>
+    <div class="crop" id="crop"><img id="crop-src" alt="The whole upload, for choosing the crop"><div class="crop-box" id="crop-box" tabindex="0" role="slider" aria-label="Crop position, arrow keys move it" aria-valuetext="centre"></div></div>
+  </div>
+  <div class="field">
+    <label for="crop-zoom">Zoom <span id="crop-zoom-val" class="meta">1×</span></label>
+    <input type="range" id="crop-zoom" min="1" max="4" step="0.05" value="1">
   </div>
   <div class="field">
     <label for="upload-name">Name</label>
@@ -468,7 +492,12 @@ $("#item-enabled").addEventListener("change", async (e) => {
 });
 
 document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => b.closest("dialog").close()));
-document.querySelectorAll("dialog").forEach(d => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+// Close on a tap on the backdrop, but not when a drag inside ends out there.
+document.querySelectorAll("dialog").forEach(d => {
+  let fromBackdrop = false;
+  d.addEventListener("pointerdown", (e) => { fromBackdrop = e.target === d; });
+  d.addEventListener("click", (e) => { if (e.target === d && fromBackdrop) d.close(); fromBackdrop = false; });
+});
 
 document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => {
   filter = c.dataset.filter;
@@ -495,46 +524,136 @@ $("#file").addEventListener("change", async (e) => {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.statusText);
-    staged = j; staged.version = 0;
+    staged = j; staged.version = 0; staged.crop = { x: 0.5, y: 0.5, zoom: 1 };
     $("#toast").className = "toast";
     $("#upload-img").src = `/api/staged/${j.token}.webp`;
     $("#upload-name").value = j.name;
     $("#upload-meta").textContent = describeUpload(j);
+    $("#crop-zoom").value = "1"; $("#crop-zoom-val").textContent = "1×";
     $("#trim").hidden = !j.video;
+    $("#live-hint").hidden = true;
     if (j.video) {
       const dur = j.duration || j.clip;
       const len = $("#trim-len");
       [...len.options].forEach(o => o.disabled = Number(o.value) > Math.max(dur, 3) + 0.01);
       len.value = String([20, 15, 10, 5, 3].find(v => v <= Math.max(j.clip, 3) + 0.01) || 3);
-      const st = $("#trim-start");
-      st.max = String(Math.max(0, Math.floor((dur - Number(len.value)) * 2) / 2));
-      st.value = "0"; st.disabled = Number(st.max) === 0;
-      $("#trim-start-val").textContent = "0 s";
+      setMode(j.still, j.start);
     }
+    loadSource();
     $("#upload-dlg").showModal();
   } catch (err) { toast(err.message, true); }
 });
 
-let trimTimer = null;
-async function retrim() {
-  if (!staged || !staged.video) return;
-  const dur = staged.duration || staged.clip, len = Number($("#trim-len").value);
-  const st = $("#trim-start");
-  st.max = String(Math.max(0, Math.floor((dur - len) * 2) / 2));
+// Animation vs still, and the start / frame slider that goes with it.
+function setMode(still, at) {
+  staged.still = still;
+  $("#live-hint").hidden = !(still && staged.live_photo);
+  $("#mode-anim").setAttribute("aria-pressed", String(!still));
+  $("#mode-still").setAttribute("aria-pressed", String(still));
+  $("#trim-len-field").hidden = still;
+  $("#trim-start-label").textContent = still ? "Frame at" : "Start at";
+  const dur = staged.duration || staged.clip, st = $("#trim-start");
+  if (still) { st.step = "0.1"; st.max = String(Math.max(0, Math.floor((dur - 0.1) * 10 + 1e-6) / 10)); }
+  else { st.step = "0.5"; st.max = String(Math.max(0, Math.floor((dur - Number($("#trim-len").value)) * 2 + 1e-6) / 2)); }
   st.disabled = Number(st.max) === 0;
-  if (Number(st.value) > Number(st.max)) st.value = st.max;
+  st.value = String(Math.min(Number(st.max), at ?? Number(st.value)));
+  $("#trim-start-val").textContent = `${Number(st.value)} s`;
+}
+$("#mode-anim").addEventListener("click", () => { if (staged && staged.still) { setMode(false, 0); loadSource(); rerender(); } });
+$("#mode-still").addEventListener("click", () => {
+  if (staged && !staged.still) { setMode(true, Math.round((staged.duration || staged.clip) * 5) / 10); loadSource(); rerender(); }
+});
+
+// ---- crop picker: a square over the whole upload ----
+function loadSource() {
+  const t = staged.video ? Number($("#trim-start").value) : 0;
+  $("#crop-src").src = `/api/staged/${staged.token}/source.jpg?t=${t}`;
+}
+function cropGeometry() {
+  const img = $("#crop-src"), W = img.naturalWidth || 1, H = img.naturalHeight || 1;
+  const side = Math.min(W, H) / staged.crop.zoom;
+  return { W, H, hx: side / 2 / W, hy: side / 2 / H, sw: side / W, sh: side / H };
+}
+function clampCrop() {
+  const c = staged.crop, g = cropGeometry();
+  c.x = Math.min(1 - g.hx, Math.max(g.hx, c.x));
+  c.y = Math.min(1 - g.hy, Math.max(g.hy, c.y));
+}
+function drawCrop() {
+  if (!staged) return;
+  clampCrop();
+  const c = staged.crop, g = cropGeometry(), box = $("#crop-box");
+  box.style.left = `${(c.x - g.hx) * 100}%`; box.style.top = `${(c.y - g.hy) * 100}%`;
+  box.style.width = `${g.sw * 100}%`; box.style.height = `${g.sh * 100}%`;
+  box.setAttribute("aria-valuetext", `${Math.round(c.x * 100)}% across, ${Math.round(c.y * 100)}% down`);
+}
+$("#crop-src").addEventListener("load", drawCrop);
+let drag = null;
+$("#crop").addEventListener("pointerdown", (e) => {
+  if (!staged) return;
+  const rect = $("#crop").getBoundingClientRect();
+  if (e.target !== $("#crop-box")) {          // tap outside the square: centre it there
+    staged.crop.x = (e.clientX - rect.left) / rect.width;
+    staged.crop.y = (e.clientY - rect.top) / rect.height;
+    drawCrop();
+  }
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: staged.crop.x, cy: staged.crop.y, rect };
+  $("#crop").setPointerCapture(e.pointerId);
+  $("#crop").classList.add("dragging");
+  e.preventDefault();
+});
+$("#crop").addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  staged.crop.x = drag.cx + (e.clientX - drag.x) / drag.rect.width;
+  staged.crop.y = drag.cy + (e.clientY - drag.y) / drag.rect.height;
+  drawCrop();
+});
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  drag = null; $("#crop").classList.remove("dragging");
+  rerender();
+}
+$("#crop").addEventListener("pointerup", endDrag);
+$("#crop").addEventListener("pointercancel", endDrag);
+$("#crop-box").addEventListener("keydown", (e) => {
+  const step = e.shiftKey ? 0.1 : 0.02, d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+  if (!d || !staged) return;
+  e.preventDefault();
+  staged.crop.x += d[0]; staged.crop.y += d[1];
+  drawCrop(); rerender(400);
+});
+$("#crop-zoom").addEventListener("input", (e) => {
+  if (!staged) return;
+  staged.crop.zoom = Number(e.target.value);
+  $("#crop-zoom-val").textContent = `${staged.crop.zoom.toFixed(1).replace(/\.0$/, "")}×`;
+  drawCrop();
+});
+$("#crop-zoom").addEventListener("change", () => rerender());
+
+// ---- re-convert with the current crop / clip / frame ----
+let renderTimer = null, renderSeq = 0;
+function rerender(delay = 150) { clearTimeout(renderTimer); renderTimer = setTimeout(render, delay); }
+async function render() {
+  if (!staged) return;
+  const body = { crop: { ...staged.crop } };
+  if (staged.video) {
+    if (!staged.still) setMode(false);          // keeps the start slider inside the clip
+    Object.assign(body, { start: Number($("#trim-start").value), seconds: Number($("#trim-len").value), still: staged.still });
+  }
+  const seq = ++renderSeq, token = staged.token;
   $("#upload-img").classList.add("busy");
   try {
-    const j = await api(`/api/staged/${staged.token}/trim`, { start: Number(st.value), seconds: len });
+    const j = await api(`/api/staged/${token}/render`, body);
+    if (seq !== renderSeq || !staged || staged.token !== token) return;
     staged.version += 1;
-    $("#upload-img").src = `/api/staged/${staged.token}.webp?v=${staged.version}`;
+    $("#upload-img").src = `/api/staged/${token}.webp?v=${staged.version}`;
     $("#upload-meta").textContent = describeUpload(j);
   } catch (e) { toast(e.message, true); }
-  $("#upload-img").classList.remove("busy");
+  if (seq === renderSeq) $("#upload-img").classList.remove("busy");
 }
 $("#trim-start").addEventListener("input", (e) => $("#trim-start-val").textContent = `${e.target.value} s`);
-$("#trim-start").addEventListener("change", () => { clearTimeout(trimTimer); trimTimer = setTimeout(retrim, 150); });
-$("#trim-len").addEventListener("change", retrim);
+$("#trim-start").addEventListener("change", () => { loadSource(); rerender(); });
+$("#trim-len").addEventListener("change", () => rerender(0));
 $("#upload-dlg").addEventListener("close", () => {
   if (staged) { api(`/api/staged/${staged.token}/discard`, {}).catch(() => {}); staged = null; }
 });

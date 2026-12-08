@@ -2,6 +2,7 @@
 
 Run: python -m unittest test_agent.py
 """
+import io
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -209,6 +210,25 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(self._open(agent.to_tuneshine_webp(buf.getvalue(), "x.png")).size, (64, 64))
 
 
+class CropTests(unittest.TestCase):
+    def test_crop_box(self):
+        self.assertEqual(agent.crop_box(400, 200, None), (100, 0, 300, 200))
+        self.assertEqual(agent.crop_box(400, 200, {"x": 0, "y": 0.5, "zoom": 1}), (0, 0, 200, 200))
+        self.assertEqual(agent.crop_box(400, 200, {"x": 1, "y": 0, "zoom": 2}), (300, 0, 400, 100))
+        self.assertIsNone(agent.normal_crop({"x": 0.5, "y": 0.5, "zoom": 1}))
+        self.assertIsNone(agent.normal_crop({"x": "nope"}))
+
+    def test_crop_picks_the_side(self):
+        from PIL import Image
+        img = Image.new("RGB", (200, 100), (255, 0, 0))
+        img.paste((0, 0, 255), (100, 0, 200, 100))
+        buf = io.BytesIO(); img.save(buf, "PNG")
+        left = Image.open(io.BytesIO(agent.to_tuneshine_webp(buf.getvalue(), crop={"x": 0, "y": 0.5})))
+        right = Image.open(io.BytesIO(agent.to_tuneshine_webp(buf.getvalue(), crop={"x": 1, "y": 0.5})))
+        self.assertGreater(left.convert("RGB").getpixel((32, 32))[0], 200)
+        self.assertGreater(right.convert("RGB").getpixel((32, 32))[2], 200)
+
+
 class PlantTests(unittest.TestCase):
     def setUp(self):
         self.reply = {}
@@ -290,6 +310,19 @@ class VideoTests(unittest.TestCase):
             im = Image.open(io.BytesIO(agent.video_to_webp(clip, start=1, seconds=2)))
             self.assertEqual(im.size, (64, 64))
             self.assertEqual(im.n_frames, 2 * agent.VIDEO_FPS)
+            still = Image.open(io.BytesIO(agent.video_to_webp(clip, start=2, still=True)))
+            self.assertEqual(getattr(still, "n_frames", 1), 1)
+            short = Path(d) / "live.mov"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc2=size=320x180:rate=30:duration=2.5", "-pix_fmt", "yuv420p",
+                            str(short)], check=True)
+            self.assertTrue(agent.video_probe(short)["live_photo"])
+            self.assertFalse(agent.video_probe(clip)["live_photo"])
+            cropped = Image.open(io.BytesIO(agent.video_to_webp(
+                clip, still=True, crop={"x": 0, "y": 0.5, "zoom": 2})))
+            self.assertEqual(cropped.size, (64, 64))
+            frame = Image.open(io.BytesIO(agent.video_frame_jpeg(clip, 1.0)))
+            self.assertEqual(max(frame.size), 320)
             # videos dropped in the images folder work too
             self.assertEqual(Image.open(io.BytesIO(agent.to_tuneshine_webp(clip))).n_frames,
                              4 * agent.VIDEO_FPS)

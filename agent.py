@@ -236,7 +236,48 @@ def _encode_panel(frames, durations, label: str) -> bytes:
     return out
 
 
-def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
+def normal_crop(crop: dict | None) -> dict | None:
+    """A crop is the centre of a square (x, y as 0-1 fractions of the width and
+    height) and a zoom (1 = the largest square that fits, up to 6). None means
+    the default: the centre, zoomed all the way out."""
+    if not crop:
+        return None
+    try:
+        x = min(1.0, max(0.0, float(crop.get("x", 0.5))))
+        y = min(1.0, max(0.0, float(crop.get("y", 0.5))))
+        zoom = min(6.0, max(1.0, float(crop.get("zoom", 1))))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if abs(x - 0.5) < 1e-3 and abs(y - 0.5) < 1e-3 and zoom < 1.001:
+        return None
+    return {"x": x, "y": y, "zoom": zoom}
+
+
+def crop_box(w: int, h: int, crop: dict | None) -> tuple[int, int, int, int]:
+    """The square (left, top, right, bottom) a crop picks out of a w x h image."""
+    crop = normal_crop(crop) or {"x": 0.5, "y": 0.5, "zoom": 1.0}
+    side = max(1, round(min(w, h) / crop["zoom"]))
+    left = min(max(0, round(crop["x"] * w - side / 2)), w - side)
+    top = min(max(0, round(crop["y"] * h - side / 2)), h - side)
+    return left, top, left + side, top + side
+
+
+def _ffmpeg_crop(crop: dict | None) -> str:
+    crop = normal_crop(crop) or {"x": 0.5, "y": 0.5, "zoom": 1.0}
+    side = f"min(iw,ih)/{crop['zoom']:.4f}"
+    return (f"crop='{side}':'{side}':'clip({crop['x']:.4f}*iw-ow/2,0,iw-ow)'"
+            f":'clip({crop['y']:.4f}*ih-oh/2,0,ih-oh)'")
+
+
+def open_upright(data: bytes):
+    """First frame of an image, turned the way the camera meant it."""
+    from PIL import Image, ImageOps
+    im = Image.open(io.BytesIO(data))
+    im.seek(0)
+    return ImageOps.exif_transpose(im.convert("RGBA") if im.mode == "P" else im)
+
+
+def to_tuneshine_webp(path: Path | bytes, name: str = "image", crop: dict | None = None) -> bytes:
     """Convert any image, animation or video to a 64x64 WebP the Tuneshine accepts.
 
     Centre-crops to a square, scales to 64x64 (nearest-neighbour for small
@@ -246,14 +287,16 @@ def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
     """
     from PIL import Image, ImageSequence
 
+    crop = normal_crop(crop)
     if isinstance(path, Path) and path.suffix.lower() in VIDEO_SUFFIXES:
-        return video_to_webp(path)
+        return video_to_webp(path, crop=crop)
     if isinstance(path, (bytes, bytearray)):
         data, label = bytes(path), name
     else:
         data, label = path.read_bytes(), path.name
     with Image.open(io.BytesIO(data)) as im:
-        if (im.format == "WEBP" and im.size == (PANEL, PANEL) and len(data) <= MAX_UPLOAD):
+        if (im.format == "WEBP" and im.size == (PANEL, PANEL) and len(data) <= MAX_UPLOAD
+                and crop is None):
             return data  # already panel-ready
         # Phone photos are often stored sideways with an EXIF "orientation" tag.
         orientation = im.getexif().get(0x0112, 1)
@@ -268,8 +311,8 @@ def to_tuneshine_webp(path: Path | bytes, name: str = "image") -> bytes:
             if upright is not None:
                 rgba = rgba.transpose(upright)
             w, h = rgba.size
-            side = min(w, h)
-            box = ((w - side) // 2, (h - side) // 2, (w - side) // 2 + side, (h - side) // 2 + side)
+            box = crop_box(w, h, crop)
+            side = box[2] - box[0]
             sq = rgba.crop(box)
             pixel_art = side <= PANEL * 4 and side % PANEL == 0
             sq = sq.resize((PANEL, PANEL), Image.NEAREST if pixel_art else Image.LANCZOS)
@@ -290,22 +333,46 @@ def _ffmpeg() -> str:
     return exe
 
 
-def video_duration(path: Path) -> float | None:
-    """Length of a video in seconds, read from ffmpeg's report."""
+LIVE_PHOTO_MAX_SECONDS = 3.5
+
+
+def video_probe(path: Path) -> dict:
+    """Length in seconds, and whether it looks like an iPhone Live Photo."""
     proc = subprocess.run([_ffmpeg(), "-hide_banner", "-i", str(path)],
                           capture_output=True, text=True, timeout=30)
-    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
-    if not m:
-        if "Invalid data" in proc.stderr or "Stream" not in proc.stderr:
-            raise ValueError("not a video ffmpeg can read")
-        return None
-    h, mnt, sec = m.groups()
-    return int(h) * 3600 + int(mnt) * 60 + float(sec)
+    report = proc.stderr
+    if "Invalid data" in report or "Stream" not in report:
+        raise ValueError("not a video ffmpeg can read")
+    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", report)
+    duration = None
+    if m:
+        h, mnt, sec = m.groups()
+        duration = int(h) * 3600 + int(mnt) * 60 + float(sec)
+    tagged = "live-photo" in report or "content.identifier" in report
+    short = duration is not None and duration <= LIVE_PHOTO_MAX_SECONDS
+    return {"duration": duration, "live_photo": tagged or short}
+
+
+def video_frame_jpeg(path: Path, at: float = 0.0, longest: int = 480) -> bytes:
+    """One frame of a video as a JPEG, for picking the crop."""
+    cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
+           "-ss", f"{max(0.0, at):.2f}", "-i", str(path), "-frames:v", "1", "-an", "-sn",
+           "-vf", f"scale='if(gt(iw,ih),min({longest},iw),-2)':'if(gt(iw,ih),-2,min({longest},ih))'",
+           "-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "-"]
+    proc = subprocess.run(cmd, capture_output=True, timeout=60)
+    if proc.returncode != 0 or not proc.stdout:
+        raise ValueError("couldn't read that frame")
+    return proc.stdout
+
+
+def video_duration(path: Path) -> float | None:
+    return video_probe(path)["duration"]
 
 
 def video_to_webp(path: Path, start: float = 0.0, seconds: float | None = None,
-                  fps: int | None = None) -> bytes:
-    """A short clip of a video as a 64x64 animated WebP.
+                  fps: int | None = None, still: bool = False,
+                  crop: dict | None = None) -> bytes:
+    """A short clip of a video (or one frame, with still=True) as a 64x64 WebP.
 
     ffmpeg applies the phone's rotation, samples `fps` frames a second,
     centre-crops to a square and scales to 64x64; then the same sharpening
@@ -314,11 +381,14 @@ def video_to_webp(path: Path, start: float = 0.0, seconds: float | None = None,
     from PIL import Image
     seconds = VIDEO_SECONDS if seconds is None else seconds
     fps = fps or VIDEO_FPS
+    square = f"{_ffmpeg_crop(crop)},scale={PANEL}:{PANEL}:flags=lanczos"
+    if still:
+        timing, vf = ["-frames:v", "1"], square
+    else:
+        timing, vf = ["-t", f"{max(0.5, seconds):.2f}"], f"fps={fps}," + square
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
-           "-ss", f"{max(0.0, start):.2f}", "-t", f"{max(0.5, seconds):.2f}", "-i", str(path),
-           "-an", "-sn", "-vf",
-           f"fps={fps},crop='min(iw,ih)':'min(iw,ih)',scale={PANEL}:{PANEL}:flags=lanczos",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+           "-ss", f"{max(0.0, start):.2f}", "-i", str(path), *timing,
+           "-an", "-sn", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     proc = subprocess.run(cmd, capture_output=True, timeout=180)
     size = PANEL * PANEL * 3
     raw = proc.stdout

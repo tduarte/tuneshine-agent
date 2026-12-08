@@ -58,8 +58,9 @@ class App:
 
     def __init__(self, agent: "core.Agent"):
         self.agent = agent
-        # token -> {"time", "name", "data" (webp), and for videos "video" (temp
-        # file), "duration", "start", "seconds"}
+        # token -> {"time", "name", "data" (webp), "crop", and "raw" (the
+        # original image) or, for videos, "video" (temp file), "duration",
+        # "start", "seconds", "still"}
         self.staged: dict[str, dict] = {}
         self.now_cache: dict[str, bytes] = {}
         self.lock = threading.Lock()
@@ -203,6 +204,10 @@ class Handler(BaseHTTPRequestHandler):
                 token = path[len("/api/staged/"):-len(".webp")]
                 staged = self.app.staged.get(token)
                 self._webp(staged["data"] if staged else None, "no-store")
+            elif path.startswith("/api/staged/") and path.endswith("/source.jpg"):
+                token = path[len("/api/staged/"):-len("/source.jpg")]
+                at = (parse_qs(urlparse(self.path).query).get("t") or ["0"])[0]
+                self._source(token, at)
             else:
                 self._error(404, "not found")
         except (BrokenPipeError, ConnectionResetError):
@@ -252,8 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             a.set_brightness(body.get("active"), body.get("idle"))
         elif path.startswith("/api/staged/") and path.endswith("/save"):
             return self._save_staged(path[len("/api/staged/"):-len("/save")], body)
-        elif path.startswith("/api/staged/") and path.endswith("/trim"):
-            return self._trim(path[len("/api/staged/"):-len("/trim")], body)
+        elif path.startswith("/api/staged/") and path.endswith("/render"):
+            return self._render(path[len("/api/staged/"):-len("/render")], body)
         elif path.startswith("/api/staged/") and path.endswith("/discard"):
             self.app.discard(path[len("/api/staged/"):-len("/discard")])
         elif path == "/api/delete":
@@ -279,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             webp = core.to_tuneshine_webp(raw, name)
         except Exception as exc:
             return self._error(422, f"couldn't read that image ({type(exc).__name__})")
-        token = self.app.stage(safe_stem(name), webp)
+        token = self.app.stage(safe_stem(name), webp, raw=raw, crop=None)
         self._json({"token": token, "name": safe_stem(name), "video": False, **describe_webp(webp)})
 
     def _upload_video(self, name: str) -> None:
@@ -300,34 +305,71 @@ class Handler(BaseHTTPRequestHandler):
                         raise ConnectionError("upload interrupted")
                     f.write(chunk)
                     left -= len(chunk)
-            duration = core.video_duration(tmp)
+            probe = core.video_probe(tmp)
+            duration = probe["duration"]
             seconds = min(core.VIDEO_SECONDS, duration) if duration else core.VIDEO_SECONDS
-            webp = core.video_to_webp(tmp, 0, seconds)
+            # Live Photos start as a still: the photo is about halfway through the clip.
+            still = probe["live_photo"]
+            start = round((duration or 0) / 2, 1) if still else 0.0
+            webp = core.video_to_webp(tmp, start, seconds, still=still)
         except Exception as exc:
             tmp.unlink(missing_ok=True)
             msg = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
             return self._error(422, f"couldn't read that video ({msg})")
         token = self.app.stage(safe_stem(name), webp, video=str(tmp), duration=duration,
-                               start=0.0, seconds=seconds)
+                               start=start, seconds=seconds, still=still, crop=None)
         self._json({"token": token, "name": safe_stem(name), "video": True,
-                    "duration": duration, "start": 0.0, "clip": seconds, **describe_webp(webp)})
+                    "live_photo": probe["live_photo"], "still": still,
+                    "duration": duration, "start": start, "clip": seconds, **describe_webp(webp)})
 
-    def _trim(self, token: str, body: dict) -> None:
+    def _source(self, token: str, at: str) -> None:
+        """The uncropped upload, upright and small, for the crop picker."""
         staged = self.app.staged.get(token)
-        if not staged or not staged.get("video"):
+        if not staged:
             return self._error(404, "that upload expired, add it again")
+        try:
+            if staged.get("video"):
+                t = max(0.0, min(float(at or 0), max(0.0, (staged.get("duration") or 0) - 0.1)))
+                jpeg = core.video_frame_jpeg(Path(staged["video"]), t)
+            else:
+                im = core.open_upright(staged["raw"])
+                im.thumbnail((480, 480))
+                buf = io.BytesIO()
+                im.convert("RGB").save(buf, "JPEG", quality=82)
+                jpeg = buf.getvalue()
+        except (ValueError, OSError):
+            return self._error(422, "couldn't show that frame")
+        self._send(200, jpeg, "image/jpeg", "no-store")
+
+    def _render(self, token: str, body: dict) -> None:
+        """Re-convert a staged upload with a new crop, clip or still frame."""
+        staged = self.app.staged.get(token)
+        if not staged:
+            return self._error(404, "that upload expired, add it again")
+        crop = core.normal_crop(body.get("crop")) if "crop" in body else staged.get("crop")
+        if not staged.get("video"):
+            try:
+                webp = core.to_tuneshine_webp(staged["raw"], staged["name"], crop=crop)
+            except Exception as exc:
+                return self._error(422, f"couldn't crop that image ({type(exc).__name__})")
+            staged.update(data=webp, crop=crop)
+            return self._json({"crop": crop, **describe_webp(webp)})
         duration = staged.get("duration") or 0
-        seconds = max(1.0, min(float(body.get("seconds") or core.VIDEO_SECONDS), MAX_CLIP_SECONDS))
-        start = max(0.0, float(body.get("start") or 0))
+        still = bool(body.get("still", staged.get("still")))
+        seconds = body.get("seconds", staged.get("seconds"))
+        seconds = max(1.0, min(float(seconds or core.VIDEO_SECONDS), MAX_CLIP_SECONDS))
+        start = max(0.0, float(body.get("start", staged.get("start")) or 0))
         if duration:
             seconds = min(seconds, duration)
-            start = min(start, max(0.0, duration - seconds))
+            last = max(0.0, duration - 0.1) if still else max(0.0, duration - seconds)
+            start = min(start, last)
         try:
-            webp = core.video_to_webp(Path(staged["video"]), start, seconds)
+            webp = core.video_to_webp(Path(staged["video"]), start, seconds, still=still, crop=crop)
         except Exception as exc:
             return self._error(422, f"couldn't convert that part of the video ({exc})")
-        staged.update(data=webp, start=start, seconds=seconds)
-        self._json({"start": start, "clip": seconds, **describe_webp(webp)})
+        staged.update(data=webp, start=start, seconds=seconds, still=still, crop=crop)
+        self._json({"start": start, "clip": seconds, "still": still, "crop": crop,
+                    **describe_webp(webp)})
 
     def _save_staged(self, token: str, body: dict) -> None:
         a = self.app.agent

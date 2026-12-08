@@ -19,7 +19,7 @@ Open `http://<your NAS>:8765` on any device at home. It has:
 - **Now showing**: a live LED-style mirror of the Tuneshine, with **Next** and **Pin** for the idle art.
 - **Status**: your next meeting and how Dumbo is doing.
 - **Idle art**: tap any image to play it now (it stays until the next change), play and pin it, or take it out of the rotation. Built-in art can only be switched off; your own uploads can also be deleted.
-- **Add image or video**: upload a photo, GIF, WebP or video from your phone or computer. You see exactly how it will look on the LEDs before it joins the rotation. For videos, pick where the clip starts and how long it is (3–20 seconds); it's sampled at 12 frames a second. Clips on a dark background look best: white lights every LED at full brightness.
+- **Add image or video**: upload a photo, GIF, WebP or video from your phone or computer. You see exactly how it will look on the LEDs before it joins the rotation. Drag the square (or tap where to centre it) and use Zoom to choose the crop. For videos, choose **Animation** (pick where the clip starts and how long it is, 3–20 seconds, sampled at 12 frames a second) or **Still** (pick one frame). Live Photos and other clips of 3.5 seconds or less start as a still, on the middle frame. Clips on a dark background look best: white lights every LED at full brightness.
 - **Next meeting**: **Skip this meeting** turns the busy light off until your next meeting starts (back-to-back meetings count separately); **Undo** brings it back. Before a meeting, **Skip it** does the same for the next one.
 - **Smart scenes**: the busy light and Dumbo scenes. Try any of them on the Tuneshine for a minute, or switch them off. They can't be deleted.
 - **Settings**: how often idle art changes, the busy light and Dumbo switches, and the Tuneshine's idle and active brightness.
@@ -37,7 +37,7 @@ Music still always wins, and the busy light still covers idle art during meeting
   - Use black or flat fills near black. Dithering into black turns into scattered dots.
   - Saturated colours look best. Dark navy, brown and charcoal turn to mud.
 - To add your own, drop PNG, JPEG, GIF, WebP or BMP files, or videos (MP4, MOV, M4V, WebM, MKV, AVI; the first 10 seconds are used), into `IMAGES_DIR`, or upload them in the web app. The agent:
-  - centre-crops each one to a square and scales it to 64x64. Pixel art is scaled without smoothing; photos get a light sharpening and colour boost.
+  - centre-crops each one to a square (uploads in the web app can pick the crop instead) and scales it to 64x64. Pixel art is scaled without smoothing; photos get a light sharpening and colour boost.
   - keeps GIF and WebP animation.
   - turns transparency black, since black means the LEDs are off.
   - saves lossless when it fits the 768 kB limit, and drops frames if it has to.
