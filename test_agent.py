@@ -111,5 +111,66 @@ class CalendarTests(unittest.TestCase):
         self.assertIsNone(agent.busy_until(self.blocks, utc(2026, 12, 7, 18, 30)))
 
 
+class ImageTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _open(self, data):
+        import io
+        from PIL import Image
+        return Image.open(io.BytesIO(data))
+
+    def test_photo_is_cropped_and_scaled(self):
+        from PIL import Image
+        p = self.dir / "photo.jpg"
+        Image.new("RGB", (400, 300), (10, 200, 30)).save(p)
+        im = self._open(agent.to_tuneshine_webp(p))
+        self.assertEqual((im.format, im.size), ("WEBP", (64, 64)))
+
+    def test_animated_gif_keeps_frames(self):
+        from PIL import Image
+        p = self.dir / "anim.gif"
+        frames = [Image.new("RGB", (128, 96), (i * 40, 0, 0)) for i in range(5)]
+        frames[0].save(p, save_all=True, append_images=frames[1:], duration=120, loop=0)
+        im = self._open(agent.to_tuneshine_webp(p))
+        self.assertEqual(im.size, (64, 64))
+        self.assertEqual(getattr(im, "n_frames", 1), 5)
+
+    def test_transparent_png_flattens_to_black(self):
+        from PIL import Image
+        p = self.dir / "logo.png"
+        Image.new("RGBA", (64, 64), (255, 255, 255, 0)).save(p)
+        im = self._open(agent.to_tuneshine_webp(p)).convert("RGB")
+        self.assertLess(max(im.getpixel((32, 32))), 8)
+
+    def test_panel_ready_webp_passes_through(self):
+        from pathlib import Path
+        p = Path(agent.__file__).parent / "assets" / "idle" / "ocean.webp"
+        self.assertEqual(agent.to_tuneshine_webp(p), p.read_bytes())
+
+    def test_library_rotates_without_immediate_repeats(self):
+        from PIL import Image
+        for name in ("a", "b", "c"):
+            Image.new("RGB", (64, 64)).save(self.dir / f"{name}.png")
+        (self.dir / "notes.txt").write_text("not an image")
+        lib = agent.IdleLibrary([self.dir])
+        names = [lib.next()[0] for _ in range(9)]
+        self.assertEqual(set(names), {"a", "b", "c"})
+        self.assertTrue(all(x != y for x, y in zip(names, names[1:])))
+
+    def test_broken_file_is_skipped(self):
+        (self.dir / "broken.png").write_bytes(b"nope")
+        from PIL import Image
+        Image.new("RGB", (64, 64)).save(self.dir / "ok.png")
+        lib = agent.IdleLibrary([self.dir])
+        self.assertEqual({lib.next()[0] for _ in range(3)}, {"ok"})
+
+
 if __name__ == "__main__":
     unittest.main()

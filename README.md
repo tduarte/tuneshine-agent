@@ -1,12 +1,27 @@
 # tuneshine-agent
 
-Shows a slow red-to-purple animation on a [Tuneshine](https://www.tuneshine.rocks/) while your work calendar has a meeting. It's a quiet "busy" signal that still looks fine on a webcam.
+Shows a slow red-to-purple animation on a [Tuneshine](https://www.tuneshine.rocks/) while your work calendar has a meeting. It's a quiet "busy" signal that still looks fine on a webcam. The rest of the time, it rotates through pixel-art idle animations and your own images.
 
 What the Tuneshine shows, from highest priority to lowest:
 
 1. **Music artwork** (Apple Music etc.)
 2. **The busy animation**, while the work calendar has a meeting
-3. **The Tuneshine's own idle screen** (the clock)
+3. **Idle art**, rotating: the built-in animations in `assets/idle/` plus anything in `IMAGES_DIR`
+4. **The Tuneshine's own idle screen**
+
+## Idle art
+
+- Built-in scenes are lossless 64x64 pixel art: ocean, sunrise, forest and night. `tools/make_idle_animations.py` regenerates them.
+- To add your own, drop PNG, JPEG, GIF, WebP or BMP files into `IMAGES_DIR`. The agent:
+  - centre-crops each one to a square and scales it to 64x64. Pixel art is scaled without smoothing; photos get a light sharpening and colour boost.
+  - keeps GIF and WebP animation.
+  - turns transparency black, since black means the LEDs are off.
+  - saves lossless when it fits the 768 kB limit, and drops frames if it has to.
+- New and changed files are picked up automatically.
+- It shows one image every `ROTATE_MINUTES`, in shuffled order, never the same one twice in a row.
+- Idle art is sent with `idle: true, overridable: true`. The Tuneshine puts music on top of it by itself and restores it afterwards.
+- **Turn the Tuneshine clock off** in the Tuneshine app: the clock is drawn over idle images. If the clock is on, the agent logs a warning.
+- Idle art shows at the Tuneshine's idle brightness.
 
 ## How it works
 
@@ -33,6 +48,9 @@ Idle images (`idle: true`) would be simpler, but the Tuneshine draws its clock o
 | `MERGE_GAP_SECONDS` | `60` | Treat meetings this close together as one |
 | `INCLUDE_ALL_DAY` | `false` | Count all-day busy events |
 | `BUSY_IMAGE` | `assets/busy-drift.webp` | 64x64 WebP to show (animated is fine, max 768 kB) |
+| `IMAGES_DIR` | | Folder(s) of your own idle images, `:`-separated |
+| `INCLUDE_BUILTIN_IDLE` | `true` | Include the built-in idle scenes |
+| `ROTATE_MINUTES` | `10` | How long each idle image stays up |
 | `FAKE_MEETING` | | Testing: `START:DURATION` in seconds from now, e.g. `10:40` |
 | `LOG_LEVEL` | `INFO` | |
 

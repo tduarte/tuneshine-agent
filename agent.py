@@ -1,39 +1,51 @@
 #!/usr/bin/env python3
-"""Tuneshine agent: show a "busy" animation while the work calendar has a meeting.
+"""Tuneshine agent: a busy light for work meetings, plus rotating idle art.
 
 What the Tuneshine shows, highest priority first:
   1. Music artwork (Apple Music etc., sent by the Tuneshine server)
   2. The busy animation, while the work calendar has a meeting right now
-  3. The Tuneshine's own idle screen (the clock)
+  3. Custom idle images/animations, rotating (built-in + a folder of yours)
+  4. The Tuneshine's own idle screen
 
-The busy animation is sent as a normal (non-idle) image so it covers the
-clock. Normal images also cover music artwork, so this agent enforces
-"music wins" itself: it polls /state every few seconds and removes its image
-as soon as music starts, then puts it back when music stops.
+The busy animation is sent as a normal (non-idle) image so it shows even
+when the Tuneshine's clock is on. Normal images also cover music artwork, so
+this agent enforces "music wins" itself: it polls /state every few seconds,
+removes the busy image as soon as music starts, and puts it back when music
+stops. Each busy image expires at the meeting's end, so the screen clears on
+time even if this agent dies mid-meeting.
 
-Every image is posted with an expiry at the meeting's end, so the screen
-clears on time even if this agent dies mid-meeting.
+Custom idle images are sent with idle=true and overridable=true: the
+Tuneshine itself puts music on top and restores the image afterwards. The
+Tuneshine draws its clock over idle images, so turn the clock off in the
+Tuneshine app to see them.
 
 Configuration is all environment variables; see README.md.
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
+import random
 import signal
 import sys
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib import error, request
 
 log = logging.getLogger("tuneshine-agent")
 
-ITEM_ID = "tuneshine-agent:busy"
+PREFIX = "tuneshine-agent:"
+BUSY_ID = PREFIX + "busy"
+IDLE_PREFIX = PREFIX + "idle:"
 MAX_EXPIRY = timedelta(days=7)  # device limit for expiresIn / expiresAt
+MAX_UPLOAD = 768 * 1024         # device limit for uploaded WebP
+PANEL = 64
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 
 # --------------------------------------------------------------------------
@@ -56,6 +68,8 @@ class Config:
     max_event_hours: float
     merge_gap_seconds: float
     include_all_day: bool
+    idle_dirs: list[Path] = field(default_factory=list)
+    rotate_minutes: float = 10
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -70,7 +84,15 @@ class Config:
         if not url and not fake:
             sys.exit("Set CALENDAR_URL or CALENDAR_URL_FILE (or FAKE_MEETING for testing)")
         here = Path(__file__).resolve().parent
+        idle_dirs = []
+        if _env("INCLUDE_BUILTIN_IDLE", "true").lower() in ("1", "true", "yes"):
+            idle_dirs.append(here / "assets" / "idle")
+        for d in (_env("IMAGES_DIR") or "").split(":"):
+            if d:
+                idle_dirs.append(Path(d))
         return cls(
+            idle_dirs=idle_dirs,
+            rotate_minutes=float(_env("ROTATE_MINUTES", "10")),
             tuneshine_url=tuneshine.rstrip("/"),
             busy_image=Path(_env("BUSY_IMAGE", str(here / "assets" / "busy-drift.webp"))),
             poll_seconds=float(_env("POLL_SECONDS", "5")),
@@ -122,19 +144,138 @@ class Tuneshine:
     def state(self) -> dict:
         return json.loads(_http("GET", f"{self.base}/state", timeout=5))
 
-    def show(self, image: bytes, until: datetime, clock_synced: bool) -> None:
-        meta: dict = {"itemId": ITEM_ID, "serviceName": "Tuneshine Agent"}
+    def post(self, image: bytes, meta: dict) -> None:
+        meta = {"serviceName": "Tuneshine Agent", **meta}
+        body, ctype = _multipart({"metadata": json.dumps(meta)},
+                                 {"image": ("image.webp", "image/webp", image)})
+        _http("POST", f"{self.base}/image", body, ctype)
+
+    def show_busy(self, image: bytes, until: datetime, clock_synced: bool) -> None:
+        meta: dict = {"itemId": BUSY_ID}
         remaining = min(until - utcnow(), MAX_EXPIRY)
         if clock_synced:
             meta["expiresAt"] = (utcnow() + remaining).strftime("%Y-%m-%dT%H:%M:%SZ")
         else:
             meta["expiresIn"] = max(1, int(remaining.total_seconds()))
-        body, ctype = _multipart({"metadata": json.dumps(meta)},
-                                 {"image": ("busy.webp", "image/webp", image)})
-        _http("POST", f"{self.base}/image", body, ctype)
+        self.post(image, meta)
+
+    def show_idle(self, image: bytes, name: str) -> None:
+        self.post(image, {"itemId": IDLE_PREFIX + name, "trackName": name,
+                          "idle": True, "overridable": True})
 
     def clear(self) -> None:
         _http("DELETE", f"{self.base}/image", timeout=5)
+
+
+# --------------------------------------------------------------------------
+# Idle images
+
+
+def to_tuneshine_webp(path: Path) -> bytes:
+    """Convert any image or animation to a 64x64 WebP the Tuneshine accepts.
+
+    Centre-crops to a square, scales to 64x64 (nearest-neighbour for small
+    pixel art, Lanczos otherwise), keeps animation frames and timing, and
+    flattens transparency onto black (black LEDs are off).
+    """
+    from PIL import Image, ImageEnhance, ImageFilter, ImageSequence
+
+    data = path.read_bytes()
+    with Image.open(io.BytesIO(data)) as im:
+        if (im.format == "WEBP" and im.size == (PANEL, PANEL) and len(data) <= MAX_UPLOAD):
+            return data  # already panel-ready
+        frames, durations = [], []
+        for frame in ImageSequence.Iterator(im):
+            durations.append(max(20, int(frame.info.get("duration", 100) or 100)))
+            rgba = frame.convert("RGBA")
+            w, h = rgba.size
+            side = min(w, h)
+            box = ((w - side) // 2, (h - side) // 2, (w - side) // 2 + side, (h - side) // 2 + side)
+            sq = rgba.crop(box)
+            pixel_art = side <= PANEL * 4 and side % PANEL == 0
+            sq = sq.resize((PANEL, PANEL), Image.NEAREST if pixel_art else Image.LANCZOS)
+            bg = Image.new("RGB", (PANEL, PANEL), (0, 0, 0))
+            bg.paste(sq, mask=sq.split()[3])
+            if not pixel_art:
+                # Photos lose edge contrast when shrunk this far; win some back.
+                bg = bg.filter(ImageFilter.UnsharpMask(radius=0.8, percent=90, threshold=2))
+                bg = ImageEnhance.Contrast(bg).enhance(1.08)
+                bg = ImageEnhance.Color(bg).enhance(1.15)
+            frames.append(bg)
+
+    def encode(frs, durs, lossless, quality=90):
+        buf = io.BytesIO()
+        opts = dict(format="WEBP", method=6, lossless=lossless, quality=100 if lossless else quality)
+        if len(frs) == 1:
+            frs[0].save(buf, **opts)
+        else:
+            frs[0].save(buf, save_all=True, append_images=frs[1:], duration=durs, loop=0, **opts)
+        return buf.getvalue()
+
+    # Lossless keeps every LED exact; fall back to lossy, then fewer frames.
+    out = encode(frames, durations, lossless=True)
+    if len(out) > MAX_UPLOAD:
+        out = encode(frames, durations, lossless=False)
+    while len(out) > MAX_UPLOAD and len(frames) > 1:
+        durations = [a + b for a, b in zip(durations[::2], durations[1::2] + [0])]
+        frames = frames[::2]
+        out = encode(frames, durations, lossless=False, quality=80)
+    if len(out) > MAX_UPLOAD:
+        raise ValueError(f"{path.name} is still over 768 kB after shrinking")
+    return out
+
+
+class IdleLibrary:
+    """Shuffled rotation over the images in the idle folders."""
+
+    def __init__(self, dirs: list[Path]):
+        self.dirs = dirs
+        self.cache: dict[Path, tuple[float, bytes | None]] = {}  # None = failed
+        self.playlist: list[Path] = []
+        self.last: Path | None = None
+
+    def files(self) -> list[Path]:
+        found = []
+        for d in self.dirs:
+            if d.is_dir():
+                found += [p for p in sorted(d.iterdir())
+                          if p.suffix.lower() in IMAGE_SUFFIXES and not p.name.startswith(".")]
+        return found
+
+    def load(self, path: Path) -> bytes | None:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return None
+        cached = self.cache.get(path)
+        if cached and cached[0] == mtime:
+            return cached[1]  # bytes, or None for a file that failed before
+        try:
+            data = to_tuneshine_webp(path)
+        except Exception as exc:
+            log.warning("skipping %s: %s", path.name, exc)
+            data = None
+        self.cache[path] = (mtime, data)
+        return data
+
+    def next(self) -> tuple[str, bytes] | None:
+        """Next image in the shuffled rotation, rescanning the folders as needed."""
+        for _ in range(2):
+            if not self.playlist:
+                files = self.files()
+                random.shuffle(files)
+                if len(files) > 1 and files[0] == self.last:
+                    files.append(files.pop(0))  # no immediate repeat across reshuffles
+                self.playlist = files
+            while self.playlist:
+                path = self.playlist.pop(0)
+                if not path.exists():
+                    continue
+                data = self.load(path)
+                if data:
+                    self.last = path
+                    return path.stem, data
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -253,14 +394,24 @@ class Agent:
         self.device = Tuneshine(cfg.tuneshine_url)
         self.calendar = Calendar(cfg)
         self.image = cfg.busy_image.read_bytes()
+        self.library = IdleLibrary(cfg.idle_dirs)
+        self.idle_name: str | None = None      # idle image currently chosen
+        self.idle_data: bytes | None = None
+        self.next_rotate = 0.0                 # time.monotonic() deadline
         self.posted_until: datetime | None = None
         self.last_status = None
+        self.warned_clock = False
         self.running = True
 
     def status(self, text: str) -> None:
         if text != self.last_status:
             log.info(text)
             self.last_status = text
+
+    def pick_idle(self) -> None:
+        picked = self.library.next()
+        self.idle_name, self.idle_data = picked if picked else (None, None)
+        self.next_rotate = time.monotonic() + self.cfg.rotate_minutes * 60
 
     def tick(self) -> None:
         now = utcnow()
@@ -270,33 +421,53 @@ class Agent:
         st = self.device.state()
         remote = st.get("remoteMetadata") or {}
         local = st.get("localMetadata") or {}
+        item = str(local.get("itemId") or "")
         music_playing = remote.get("idle") is False
-        ours_showing = local.get("itemId") == ITEM_ID
-        foreign_local = bool(local) and not ours_showing
+        busy_showing = item == BUSY_ID
+        foreign_local = bool(local) and not item.startswith(PREFIX)
 
-        want_busy = until is not None and not music_playing
-
-        if want_busy and foreign_local:
-            self.status("busy, but another app's image is on the Tuneshine; leaving it alone")
+        if foreign_local:
+            self.status("another app's image is on the Tuneshine; leaving it alone")
             return
 
-        if want_busy:
-            if not ours_showing or self.posted_until != until:
+        # 1) Busy light: only while a meeting is on and no music is playing.
+        if until is not None and not music_playing:
+            if not busy_showing or self.posted_until != until:
                 clock_synced = bool((st.get("schedule") or {}).get("clockSynced"))
-                self.device.show(self.image, until, clock_synced)
+                self.device.show_busy(self.image, until, clock_synced)
                 self.posted_until = until
                 log.info("showing busy until %s", until.astimezone().strftime("%H:%M"))
             self.status(f"busy until {until.astimezone().strftime('%H:%M')}")
             return
-
-        if ours_showing:
-            self.device.clear()
-            log.info("cleared busy image (%s)", "music playing" if music_playing else "meeting over")
         self.posted_until = None
-        if until is not None and music_playing:
-            self.status("busy, but music is playing; artwork wins")
-        else:
-            self.status("free")
+
+        # 2) Music: the artwork wins. The busy image would cover it, so remove
+        #    it; an idle image is fine, the Tuneshine already shows music on top.
+        if music_playing:
+            if busy_showing:
+                self.device.clear()
+                log.info("cleared busy image (music playing)")
+            self.status("music playing; artwork wins" + (" (meeting on)" if until else ""))
+            return
+
+        # 3) Idle art, rotating every ROTATE_MINUTES.
+        if self.idle_name is None or time.monotonic() >= self.next_rotate:
+            self.pick_idle()
+        if self.idle_name is None:
+            if busy_showing:
+                self.device.clear()
+                log.info("cleared busy image (meeting over)")
+            self.status("free (no idle images)")
+            return
+        if item != IDLE_PREFIX + self.idle_name:
+            self.device.show_idle(self.idle_data, self.idle_name)
+            log.info("showing idle image %s", self.idle_name)
+            clock = st.get("clock") or {}
+            if clock.get("enabled") and not self.warned_clock:
+                log.warning("the Tuneshine clock is on and draws over idle images; "
+                            "turn it off in the Tuneshine app to see them")
+                self.warned_clock = True
+        self.status(f"free, idle image: {self.idle_name}")
 
     def shutdown(self, *_):
         self.running = False
@@ -320,12 +491,12 @@ class Agent:
             deadline = time.monotonic() + self.cfg.poll_seconds
             while self.running and time.monotonic() < deadline:
                 time.sleep(0.25)
-        # On shutdown, take our image down so the clock comes back.
+        # On shutdown, take our image down so the Tuneshine's own idle screen returns.
         try:
             st = self.device.state()
-            if (st.get("localMetadata") or {}).get("itemId") == ITEM_ID:
+            if str((st.get("localMetadata") or {}).get("itemId") or "").startswith(PREFIX):
                 self.device.clear()
-                log.info("cleared busy image on shutdown")
+                log.info("cleared our image on shutdown")
         except Exception as exc:
             log.warning("could not clear image on shutdown: %s", exc)
         log.info("stopped")
