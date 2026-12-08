@@ -39,21 +39,25 @@ CUSHION_HI = [182, 140, 72]
 CUSHION_LO = [112, 78, 38]
 CUSHION_SEAM = [96, 66, 32]
 
-COAT = [112, 126, 150]
-COAT_HI = [152, 164, 188]      # silver tips
-COAT_LO = [84, 96, 120]
-OUTLINE = [52, 60, 80]
-MUZZLE = [134, 148, 172]
-EAR_IN = [150, 118, 132]
-NOSE = [150, 112, 128]
-LID = [44, 50, 68]
+# Charcoal coat with a hint of blue. On a black room the silhouette is kept
+# readable by a silver rim (outside edge) instead of a dark outline; dark
+# lines only separate parts inside the cat.
+COAT = [60, 66, 80]
+COAT_HI = [104, 112, 132]      # silver tips
+COAT_LO = [44, 48, 60]
+RIM = [84, 92, 110]
+INNER_LINE = [30, 33, 42]
+MUZZLE = [76, 82, 98]
+EAR_IN = [124, 94, 106]
+NOSE = [128, 96, 110]
+LID = [22, 24, 30]
 EYE = [104, 204, 96]
 EYE_HI = [196, 240, 180]
 PUPIL = [18, 36, 22]
 MOUTH = [86, 36, 50]
 TONGUE = [206, 116, 132]
 TOOTH = [236, 236, 240]
-WHISKER = [140, 150, 172]
+WHISKER = [110, 118, 138]
 ZZZ = [[180, 196, 236], [120, 136, 182], [72, 82, 124]]
 
 
@@ -158,7 +162,7 @@ def draw_cat(pose):
     cat = body | tail | head | neck | ear_l | ear_r | paws
 
     # base coat + 1px outline around the whole silhouette
-    img[grow(cat) & ~cat] = OUTLINE
+    img[grow(cat) & ~cat] = RIM
     img[cat] = COAT
     # silver tips along the top edges, shade along the bottom
     top_edge = cat & ~np.roll(cat, 1, axis=0)
@@ -169,12 +173,12 @@ def draw_cat(pose):
     haunch = ellipse(45, 43.5 - round(b), 6.5, 5.5) & ~ellipse(45, 43.5 - round(b), 5.5, 4.5)
     img[haunch & body & (PX > 40) & (PY < 46)] = COAT_LO
     # tail and paws in front of body/head get their own outline
-    img[grow(tail) & ~tail & (body | paws)] = OUTLINE
-    img[grow(paws) & ~paws & body & ~head] = OUTLINE
+    img[grow(tail) & ~tail & (body | paws)] = INNER_LINE
+    img[grow(paws) & ~paws & body & ~head] = INNER_LINE
     img[paws & (PY < 49)] = COAT_HI
 
     # head on top, outlined against the body
-    img[grow(head | ear_l | ear_r) & ~(head | ear_l | ear_r) & (body | neck | paws | tail)] = OUTLINE
+    img[grow(head | ear_l | ear_r) & ~(head | ear_l | ear_r) & (body | neck | paws | tail)] = INNER_LINE
     img[head | ear_l | ear_r] = COAT
     img[(head | ear_l | ear_r) & ~np.roll(head | ear_l | ear_r, 1, axis=0)] = COAT_HI
     img[triangle((hx - 6.2, hy - 4), (hx - 6.2 - twitch * 0.6, hy - 8.5), (hx - 3.4, hy - 6)) & ear_l] = EAR_IN
