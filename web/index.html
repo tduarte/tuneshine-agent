@@ -285,11 +285,14 @@ async function api(path, body) {
   return j;
 }
 
-function toast(msg, error = false) {
+// sticky: stays up until the next toast or hideToast(), for slow work.
+function toast(msg, error = false, sticky = false) {
   const t = $("#toast");
   t.textContent = msg; t.className = "toast show" + (error ? " error" : "");
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.className = "toast", 2600);
+  clearTimeout(toast.timer);
+  if (!sticky) toast.timer = setTimeout(hideToast, 2600);
 }
+function hideToast() { clearTimeout(toast.timer); $("#toast").className = "toast"; }
 
 async function act(path, body, done) {
   try { await api(path, body); if (done) toast(done); }
@@ -516,7 +519,9 @@ $("#file").addEventListener("change", async (e) => {
   const f = e.target.files[0]; e.target.value = "";
   if (!f) return;
   const isVideo = f.type.startsWith("video/");
-  toast(isVideo ? "Uploading and converting the video…" : "Preparing preview…");
+  const animated = isVideo || f.type === "image/gif" || f.type === "image/webp" || f.type === "image/png";
+  toast(isVideo ? "Uploading and converting the video…"
+        : animated && f.size > 2e6 ? "Converting… big animations take a little while" : "Preparing preview…", false, true);
   try {
     const r = await fetch("/api/upload", {
       method: "POST", body: f,
@@ -525,7 +530,7 @@ $("#file").addEventListener("change", async (e) => {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.statusText);
     staged = j; staged.version = 0; staged.crop = { x: 0.5, y: 0.5, zoom: 1 };
-    $("#toast").className = "toast";
+    hideToast();
     $("#upload-img").src = `/api/staged/${j.token}.webp`;
     $("#upload-name").value = j.name;
     $("#upload-meta").textContent = describeUpload(j);

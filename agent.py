@@ -216,7 +216,7 @@ def _encode_panel(frames, durations, label: str) -> bytes:
     """Encode 64x64 frames as a WebP under the Tuneshine's 768 kB limit."""
     def encode(frs, durs, lossless, quality=90):
         buf = io.BytesIO()
-        opts = dict(format="WEBP", method=6, lossless=lossless, quality=100 if lossless else quality)
+        opts = dict(format="WEBP", method=4, lossless=lossless, quality=100 if lossless else quality)
         if len(frs) == 1:
             frs[0].save(buf, **opts)
         else:
