@@ -37,6 +37,7 @@ What the Tuneshine shows, from highest priority to lowest:
 - Other plant problems (battery, temperature, light) don't change the display; leave those to Home Assistant notifications.
 - The scenes are idle images, so music still wins over them. The busy light wins too.
 - `tools/make_plant_animations.py` regenerates them.
+- Use Home Assistant's **LAN address** (e.g. `http://192.168.1.10:8123`). An external domain often doesn't work from inside the network and the check times out. On startup the log says `plant: watching plant.dumbo (state ok)`; if it can't connect, the warning says why.
 
 ## How it works
 
