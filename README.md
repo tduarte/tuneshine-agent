@@ -32,8 +32,8 @@ What the Tuneshine shows, from highest priority to lowest:
 ## Plant reminder
 
 - Set `PLANT_ENTITY` (e.g. `plant.dumbo`) plus the Home Assistant URL and a long-lived access token, and the agent checks the plant every minute.
-- When the plant's state is `problem` and its problem includes `moisture low`, the Tuneshine shows a wilting plant. The meter on the left shows the soil moisture (empty below 5%, then one segment per 5%).
-- When the problem clears, a short "watered" scene plays (drops fall, leaves perk up) for `PLANT_HAPPY_SECONDS`, then idle art returns.
+- When the plant's state is `problem` and its problem includes `moisture low`, the Tuneshine shows a sad Monstera: drooping, yellowing leaves and a sad pot that sighs and sheds a tear. The drier the soil, the lower the leaves hang (most wilted below 5%, then a little less every 5%).
+- When the problem clears, a "watered" scene plays (water falls in, the leaves lift and green up, the pot smiles) for `PLANT_HAPPY_SECONDS`, then idle art returns.
 - Other plant problems (battery, temperature, light) don't change the display; leave those to Home Assistant notifications.
 - The scenes are idle images, so music still wins over them. The busy light wins too.
 - `tools/make_plant_animations.py` regenerates them.

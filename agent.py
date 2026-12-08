@@ -433,8 +433,8 @@ def _why(exc: Exception) -> str:
 class PlantWatch:
     """Watches a Home Assistant plant entity and picks a plant scene.
 
-    Thirsty (state "problem" with "moisture low"): a wilted plant whose
-    meter shows how dry it is. Right after it is watered: a short happy
+    Thirsty (state "problem" with "moisture low"): a sad, wilting Monstera;
+    the drier the soil, the more it droops. Right after it is watered: a short happy
     scene. Other problems (battery, temperature) are left to Home Assistant.
     """
 
